@@ -1,0 +1,33 @@
+neon-auth.bundle.js
+
+Neon's JavaScript client for Neon Auth, built into one file so the sign-in page loads nothing
+from another site. Generated: do not edit by hand. Used by neon-signin.js through
+window.NeonAuth.createAuthClient: signIn.social (Google), emailOtp.sendVerificationOtp and
+signIn.emailOtp (a code by email), getSession, token and signOut. All of them are in this build.
+
+This file is a byte-for-byte copy of practice management's pm/web/static/neon-auth.bundle.js,
+which was built as below. tests/test_deploy.py fails if the file changes without this line:
+
+SHA-256     68d8f3129c75317837bf8f9cf7964c8ec48e5953bb65f4b14e8f87259ddfa1b5
+
+Package     @neon/auth 0.8.2  (which brought better-auth 1.7.30)
+Bundler     esbuild 0.28.2
+Built       2026-12-14, Node 26.15.0
+
+Entry file (entry.js):
+
+    import { createAuthClient } from "@neon/auth";
+    window.NeonAuth = { createAuthClient };
+
+To rebuild, in an empty folder OUTSIDE this repo (node_modules does not belong in it):
+
+    npm init -y
+    npm install @neon/auth@0.8.2 esbuild@0.28.2
+    (write entry.js as above)
+    npx esbuild entry.js --bundle --format=iife --platform=browser --target=es2020 --minify --legal-comments=none --outfile=neon-auth.bundle.js
+
+Then copy neon-auth.bundle.js over the one in this folder (and over practice management's, so the
+two stay one file) and change the versions, the date and the SHA-256 here.
+To move to a newer @neon/auth, leave the version off the install line and note what came.
+
+Licence: @neon/auth is Apache-2.0. The packages it brings in carry their own licences.

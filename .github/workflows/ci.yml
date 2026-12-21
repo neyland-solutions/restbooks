@@ -1,0 +1,57 @@
+# On every push and pull request, on GitHub's throwaway machines (nothing of ours is used or shared):
+# - tests: the whole test suite against a throwaway Postgres.
+# - docker: a fresh install the way a self-hoster does it (scripts/setup.sh: build, Postgres 16 + app,
+#   first firm and staff member), then scripts/smoke.py signs in from outside with an emailed code read
+#   from the log, and the app is restarted to show the data and the session survive it.
+# Made-up names only. No secrets are used: the database password is random per run.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+        env:
+          LEDGER_DEV_HOME: ${{ runner.temp }}/ledger-dev
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fresh install with the one setup command
+        run: scripts/setup.sh --firm "Made-up Bookkeeping" --name "Made-up Preparer" --email preparer@made-up.invalid
+      - name: Sign in from outside
+        run: python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app"
+      - name: Restart the app and check again
+        run: |
+          docker compose restart app
+          docker compose up -d --wait
+          python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app"
+      - name: Running the setup again changes nothing
+        run: scripts/setup.sh --firm "Made-up Bookkeeping" --name "Made-up Preparer" --email preparer@made-up.invalid
+      - name: The app's log on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Clean up
+        if: always()
+        run: docker compose down -v

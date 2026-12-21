@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.*
+*.db
+data/
+.vercel/
+.neon
+
+.vercel
+.env*
+!.env.example
+
+# Private to this machine
+.mcp.json
+CLAUDE.local.md
+PROJECT.md

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{title}} · RestBooks</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/signin.css">
+</head>
+<!-- The sign-in page when this server runs sign-in itself (email codes, OpenID Connect): plain forms and a
+     link, no script. No password and no sign-up. Filled in by ledger/web/auth.py (open_routes). -->
+<body class="signin">
+<main>
+  <div class="signin-brand"><span class="signin-mark">R</span>RestBooks</div>
+  <h1>{{title}}</h1>
+  <p class="signin-said" role="status"{{message_hidden}}>{{message}}</p>
+  <div id="open-signin">
+    {{body}}
+  </div>
+</main>
+</body>
+</html>

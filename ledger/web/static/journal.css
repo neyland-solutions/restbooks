@@ -1,0 +1,115 @@
+/* The full-screen entry forms (journal entry, expense, check, bank deposit, transfer, credit card credit, pay down
+   credit card), the register, all transactions, payees. Uses the palette in app.css. */
+
+/* ---- full screen: a page that exports fullScreen has the shell step aside (app.js sets .full-screen on .shell) */
+.shell.full-screen .rail, .shell.full-screen .topbar, .shell.full-screen .panel, .shell.full-screen .panel-open { display: none; }
+.shell.full-screen .page { overflow: hidden; }
+.full { height: 100%; display: flex; flex-direction: column; background: var(--card); }
+.full-head { display: flex; align-items: center; gap: 12px; height: 60px; flex: none; padding: 0 16px 0 20px; border-bottom: 1px solid var(--line); }
+.full-head h1 { font-size: 22px; font-weight: 600; letter-spacing: 0; white-space: nowrap; margin: 0; }
+.full-head .grow, .full-foot .grow { flex: 1; }
+.full-head .icon-btn { color: var(--text-2); }
+.full-tag { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 10px; border-radius: 12px; background: var(--head);
+  color: var(--text-2); font-size: 12.5px; font-weight: 600; }
+.full-body { flex: 1; overflow: auto; min-height: 0; }
+.full-foot-slot { flex: none; }
+.full-foot { display: flex; align-items: center; gap: 10px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--card);
+  box-shadow: 0 -2px 8px rgba(20, 30, 40, .06); }
+.full-oob { color: var(--danger); font-weight: 650; font-size: 13.5px; margin-right: 6px; }
+.btn-out { border-color: var(--green); color: var(--green-d); background: var(--card); }
+.btn-out:hover { background: var(--green-soft); }
+.split-btn { display: inline-flex; }
+.split-btn .btn:first-child { border-radius: 6px 0 0 6px; }
+.split-btn .btn:last-child { border-radius: 0 6px 6px 0; padding: 0 9px; border-left: 1px solid rgba(255, 255, 255, .45); }
+
+/* ---- the form inside: the gray band, fields, the grid of lines */
+.tf-top { padding: 0 28px; }
+.tf-top > :first-child { margin-top: 14px; }
+.tf-top .banner { margin-bottom: 12px; }
+.tf-band { background: var(--bg); padding: 16px 28px 18px; display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+.tf-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.tf-field > span { font-size: 13px; font-weight: 650; color: var(--text); }
+.tf-field .input { width: 100%; }
+.tf-field .input-date { width: 170px; }
+.tf-field .combo { width: 100%; }
+.tf-wide { flex: 0 1 490px; }
+.tf-w150 { width: 150px; }
+.tf-w190 { width: 190px; }
+.tf-w300 { width: 300px; max-width: 100%; }
+.tf-w430 { width: 430px; max-width: 100%; }
+.tf-bal { align-self: flex-start; margin-top: 23px; height: 36px; display: flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.tf-amount { margin-left: auto; text-align: right; }
+.tf-amount div { font-size: 12px; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+.tf-amount strong { font-size: 34px; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tf-pad { padding: 18px 28px 40px; }
+.tf-pad h2 { font-size: 16px; font-weight: 700; margin: 18px 0 8px; }
+.tf-pad > h2:first-child { margin-top: 0; }
+.tf-row { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 14px; }
+.tf-ro { height: 36px; display: flex; align-items: center; font-variant-numeric: tabular-nums; }
+.tf-simple { max-width: 760px; }
+.tf-under { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.tf-below { display: grid; grid-template-columns: minmax(240px, 480px) minmax(240px, 480px); gap: 26px; margin-top: 26px; }
+.tf-below .tf-field > span { font-weight: 400; color: var(--muted); }
+.tf-simple .tf-below { grid-template-columns: minmax(240px, 480px); }
+.tf-below textarea.input { height: auto; min-height: 96px; padding: 8px 10px; resize: vertical; }
+
+.je-mode { margin-left: 10px; vertical-align: middle; font-size: 13px; }
+.je-edit-banner { align-items: flex-end; justify-content: space-between; flex-wrap: wrap; }
+.je-edit-text { flex: 1 1 380px; }
+.je-reason { flex: 1 1 320px; color: inherit; }
+.je-reason .input { width: 100%; }
+.je-note:empty { display: none; }
+.je-hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+.je-hint:empty { display: none; }
+.je-hint-bad { color: var(--danger); font-weight: 600; }
+.je-invalid, .tf-lines td .input.je-invalid { box-shadow: inset 0 0 0 2px var(--danger); border-color: var(--danger); }
+.je-scroll { overflow-x: auto; }
+
+.tf-lines { width: 100%; min-width: 860px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.tf-lines th { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; text-align: left; padding: 8px; border-bottom: 2px solid var(--line-strong);
+  color: var(--text-2); white-space: nowrap; font-weight: 650; }
+.tf-lines th.num, .tf-lines td.num { text-align: right; }
+.tf-lines tbody td { border-bottom: 1px solid var(--line); border-left: 1px dotted var(--line-strong); padding: 0; height: 40px; }
+.tf-lines tbody td.c-grip, .tf-lines tbody td.c-n { border-left: 0; }
+.tf-lines tbody tr:hover { background: var(--hover); }
+.tf-lines tbody tr.dragging { background: var(--sel); opacity: .7; }
+.tf-lines tbody td .input { height: 39px; border: 0; border-radius: 0; background: transparent; }
+.tf-lines tbody td .input:focus { box-shadow: inset 0 0 0 2px var(--link); background: var(--card); }
+.tf-lines tbody td .combo { width: 100%; }
+.tf-lines tbody td select.input { padding: 0 6px; }
+.tf-lines .c-grip { text-align: center; color: var(--muted); cursor: grab; }
+.tf-grip-ic { fill: currentColor; stroke: none; vertical-align: middle; }
+.tf-lines .c-n { text-align: center; color: var(--muted); font-size: 13px; }
+.tf-lines .c-ic { text-align: center; }
+.line-btn { border: 0; background: none; width: 28px; height: 28px; border-radius: 5px; color: var(--muted); display: inline-grid; place-items: center; padding: 0;
+  cursor: pointer; }
+.line-btn:hover { background: var(--head); color: var(--text); }
+.tf-lines .tot td { border: 0; font-weight: 700; padding: 10px 8px; }
+.tf-lines .tot .tot-label { text-align: right; }
+.tf-lines .tot .neg { color: var(--danger); }
+
+/* ---- register and transaction lists */
+.reg-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; font-size: 11.5px; font-weight: 700;
+  background: var(--ok-soft); color: var(--ok); }
+.reg-mark-c { background: var(--warn-soft); color: var(--warn); }
+.reg-split { color: var(--muted); font-style: italic; }
+.reg-sub { color: var(--muted); font-size: 12px; }
+.tbl tbody tr.reg-forward td { color: var(--muted); font-style: italic; }
+.tbl tbody tr.txn-void td { color: var(--muted); }
+.tbl tbody tr.txn-void td .money { text-decoration: line-through; }
+.tbl td.clip { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.list-summary { display: flex; gap: 22px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.list-summary strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* ---- entry drawer actions */
+.drawer-foot .foot-left { margin-right: auto; display: flex; gap: 8px; }
+.entry-link { margin: 0 0 12px; font-size: 13px; }
+
+/* ---- payees and classes */
+.two-col { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .two-col { grid-template-columns: 1fr; } }
+.field-check { margin-bottom: 14px; }
+
+/* ---- add vendor and payee drawers */
+.check-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 14px; }

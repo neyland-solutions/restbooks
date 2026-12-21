@@ -1,0 +1,833 @@
+"""Agent tool server over MCP (stdio), for the Workbench and Claude Code.
+
+    LEDGER_FIRM="<firm name>" LEDGER_AGENT="<agent name>" python -m ledger.server
+
+The firm is LEDGER_FIRM, or the only firm in the database. The agent is LEDGER_AGENT (default "Claude"),
+recorded as the actor on every write. Over stdio there is no token, so this process must not be exposed
+beyond the machine.
+
+The same tools are served over HTTP by the hosted web app at /mcp (ledger/web/mcp_http.py, LEDGER_MCP_HTTP=1).
+There every request carries one agent's token (python -m ledger agent create), and the firm, the actor and the
+database connection are that request's own (_caller, below) instead of this process's. The two tools that work
+with files on the server's machine (import_bank_file, statement_package) are refused there.
+
+- Every tool names its book by id or by name (a unique part of the name will do).
+- Money is integer cents in results (names end _cents); signed debit-positive unless a report says otherwise.
+  Writes take dollar strings: a line is {"account": ..., "debit": "125.00"} or {"account": ..., "credit": "125.00"}.
+- Every write takes dry_run: it runs the write in full and rolls it back, returning what it would have done.
+- A refused write comes back as an error with a message to act on. Nothing is half-written.
+"""
+import contextvars
+import datetime
+import decimal
+import functools
+import logging
+import os
+import pathlib
+import uuid
+
+import psycopg
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from . import bank, commands as cmd, db, forms, package, queries, recon, reports, rules
+from .errors import CommandError
+
+mcp = MCPServer("restbooks", instructions=(
+    "General ledger for the clients whose books the firm keeps (a QuickBooks replacement). Start with list_books, then "
+    "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
+    "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF). Writes: post_entry, "
+    "post_transaction, void_entry, replace_entry, add_account, update_account, add_class, "
+    "add_contact, update_contact, close_books. Always run a write with dry_run first and show the person what it will post. "
+    "post_transaction takes an expense, check, deposit, transfer, credit card credit or credit card payment as its form does (paid from, payee, category lines) and "
+    "works out the debits and credits; post_entry is for everything else. "
+    "Lines take dollar strings in debit or credit; results give integer cents. Entries are never edited in place: "
+    "replace_entry voids and reposts. Nothing on or before a book's closed_through date can change. "
+    "Bank and card activity: import_bank_file or import_bank_rows put lines in an inbox with suggestions; bank_inbox and "
+    "list_bank_lines (needs_review) show what a person must look at; post_bank_lines, match_bank_line, exclude_bank_line "
+    "decide them; post_suggested_bank_lines posts everything above a confidence; recategorize_bank_line changes the "
+    "category, payee, class or memo of a line already posted, in place, keeping whatever it is not given (undo_bank_line "
+    "sends it back to the inbox instead). Give every suggestion you make a reason. "
+    "Bank rules (list_bank_rules, add_bank_rule, update_bank_rule, move_bank_rule, set_bank_rule_active, delete_bank_rule) only "
+    "suggest a category for lines that match; they never post. "
+    "Reconciliation: start_reconciliation (statement date and ending balance) clears what the bank feed proves; "
+    "reconciliation_status shows the difference, what is uncleared and hints; clear_reconciliation_lines fixes the rest; "
+    "edit_reconciliation corrects the statement date or ending balance without losing what is cleared; "
+    "finish_reconciliation needs a zero difference. A converted account needs set_reconciliation_baseline first."))
+log = logging.getLogger("ledger.server")
+_state = {}
+# Over HTTP (/mcp on the hosted web app, ledger/web/mcp_http.py): who this one request is from, looked up from its
+# token: {"firm_id", "actor_id", "firm_name", "name"}, plus "conn", the pooled connection its tool call takes. Set for
+# the length of that request only. None means stdio: the process's own firm, agent and connection, as before.
+_caller: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ledger_mcp_caller", default=None)
+SERVER_FAILED = "The server could not do that. Nothing was saved."
+
+
+def _conn():
+    caller = _caller.get()
+    if caller is not None:
+        if caller.get("conn") is None:
+            caller["conn"] = db.checkout()
+        return caller["conn"]
+    _stdio_only()
+    if "conn" not in _state:
+        _state["conn"] = db.connect()
+    return _state["conn"]
+
+
+def _stdio_only():
+    """The process's own firm, agent and connection are for stdio on the owner's machine. On a host that runs
+    the app as a function there is no stdio: a tool call that arrives there without a caller is a fault in
+    the door (ledger/web/mcp_http.py), and it is refused, never served as the only firm in the database."""
+    if db.serverless():
+        raise ToolError("This server takes agents over HTTP only, each with its own token.")
+
+
+def _release():
+    """Over HTTP: give the tool call's pooled connection back (anything left open is rolled back)."""
+    caller = _caller.get()
+    if caller is not None and caller.get("conn") is not None:
+        db.checkin(caller.pop("conn"))
+
+
+def _names():
+    """(firm name, agent name) of the caller."""
+    caller = _caller.get()
+    if caller is not None:
+        return caller["firm_name"], caller["name"]
+    _who()
+    return _state["who"][2], os.environ.get("LEDGER_AGENT") or "Claude"
+
+
+def _this_machine(what: str):
+    """Refuse a tool that reads or writes files where the server runs when the caller is somewhere else."""
+    if _caller.get() is not None:
+        raise ToolError(f"{what} works with files on the server's own machine, so it is not offered over HTTP.")
+
+
+def _who():
+    """(firm id, actor id): over HTTP the token's, for this request; over stdio this process's, looked up once."""
+    caller = _caller.get()
+    if caller is not None:
+        return caller["firm_id"], caller["actor_id"]
+    _stdio_only()
+    if "who" not in _state:
+        conn = _conn()
+        name = os.environ.get("LEDGER_FIRM")
+        rows = conn.execute("select id, name from firm where (%s::text is null or name = %s)", (name, name)).fetchall()
+        if len(rows) != 1:
+            raise ToolError(f"Set LEDGER_FIRM to one of: {', '.join(r[1] for r in conn.execute('select name from firm'))}."
+                            if rows or not name else f"There is no firm called {name!r}.")
+        actor = cmd.add_actor(conn, rows[0][0], "agent", os.environ.get("LEDGER_AGENT") or "Claude")
+        _state["who"] = (rows[0][0], actor, rows[0][1])
+    return _state["who"][:2]
+
+
+def plain(v):
+    """Results as JSON: ids and dates as strings, cents stay ints."""
+    if isinstance(v, dict):
+        return {k: plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [plain(x) for x in v]
+    if isinstance(v, (uuid.UUID, datetime.date, datetime.datetime)):
+        return str(v)
+    if isinstance(v, decimal.Decimal):
+        return int(v) if v == v.to_integral_value() else float(v)
+    return v
+
+
+def refusing(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            return plain(fn(*args, **kwargs))
+        except CommandError as e:
+            raise ToolError(str(e)) from None
+        except psycopg.errors.RaiseException as e:      # a database rule (balance, closed period, frozen lines)
+            raise ToolError(e.diag.message_primary or str(e)) from None
+        except ToolError:
+            raise
+        except Exception:
+            if _caller.get() is None:
+                raise
+            log.exception("tool %s failed", getattr(fn, "__name__", "?"))   # over HTTP the details stay on the server
+            raise ToolError(SERVER_FAILED) from None
+        finally:
+            _release()
+    return run
+
+
+def _book(book: str):
+    firm_id, _ = _who()
+    return queries.find_book(_conn(), firm_id, book)["id"]
+
+
+def _write(fn, dry_run: bool, book_id, *args, **kwargs):
+    """Run a book-level command, fn(conn, firm_id, book_id, actor_id, ...). dry_run runs it in full and rolls back."""
+    conn = _conn()
+    firm_id, actor = _who()
+    if not dry_run:
+        return {"saved": True, "result": fn(conn, firm_id, book_id, actor, *args, via="mcp", **kwargs)}
+    with conn.transaction() as tx:
+        out = fn(conn, firm_id, book_id, actor, *args, via="mcp", **kwargs)
+        raise psycopg.Rollback(tx)
+    return {"dry_run": True, "saved": False, "would_return": out}
+
+
+def _firm_write(fn, dry_run: bool, *args, **kwargs):
+    """The same for a firm-level command, fn(conn, firm_id, actor_id, ...): one with no book yet."""
+    conn = _conn()
+    firm_id, actor = _who()
+    if not dry_run:
+        return {"saved": True, "result": fn(conn, firm_id, actor, *args, via="mcp", **kwargs)}
+    with conn.transaction() as tx:
+        out = fn(conn, firm_id, actor, *args, via="mcp", **kwargs)
+        raise psycopg.Rollback(tx)
+    return {"dry_run": True, "saved": False, "would_return": out}
+
+
+# ---- reads
+
+@mcp.tool()
+@refusing
+def whoami() -> dict:
+    """The firm and agent this server acts as."""
+    firm_id, actor = _who()
+    firm, agent = _names()
+    return {"firm": firm, "firm_id": firm_id, "agent_id": actor, "agent": agent}
+
+
+@mcp.tool()
+@refusing
+def list_books(text: str = "") -> list[dict]:
+    """The firm's books (one per client entity), with entry counts, last entry date and closed-through date."""
+    return queries.list_books(_conn(), _who()[0], text)
+
+
+@mcp.tool()
+@refusing
+def firm_clients(text: str = "") -> dict:
+    """The firm's client list, as the firm home and client list screens show it. month_end is the last month end.
+    Per client: closed_through, to_review (bank and card lines waiting in the inbox), money_accounts (active bank and
+    card accounts with anything posted through month_end), unreconciled_accounts (not reconciled through month_end),
+    never_reconciled_accounts, reconciled_through_oldest and last_entry_date."""
+    return queries.firm_clients(_conn(), _who()[0], text)
+
+
+@mcp.tool()
+@refusing
+def client_home(book: str) -> dict:
+    """One client's home screen: each bank and card account (balance in the books, the bank's own balance from the last
+    bank file that gave one, lines to review), last month's profit and loss, and the last 30 days of spending by
+    top-level category. Balances are the account's own way round: cash positive, what is owed on a card positive."""
+    return queries.client_home(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def book_summary(book: str) -> dict:
+    """One book: fiscal year start month, closed_through, source, and counts of accounts, classes, contacts and entries."""
+    return queries.book_summary(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def find_accounts(book: str, text: str = "", type: str = "", include_inactive: bool = False, as_of: str = "") -> list[dict]:
+    """Chart of accounts with ids, numbers, full names (Parent:Child), types, tax lines and balance_cents as of a date
+    (default today; signed debit-positive; P&L accounts hold the current fiscal year only). text matches name or number.
+    type is one of: Bank, Accounts Receivable, Other Current Asset, Fixed Asset, Other Asset, Accounts Payable, Credit Card,
+    Other Current Liability, Long Term Liability, Equity, Income, Cost of Goods Sold, Expense, Other Income, Other Expense."""
+    return queries.find_accounts(_conn(), _who()[0], _book(book), text, type or None, include_inactive, as_of or None)
+
+
+@mcp.tool()
+@refusing
+def list_classes(book: str) -> list[dict]:
+    """The book's classes (locations, providers, departments: whatever the book splits its P&L by)."""
+    return queries.list_classes(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def find_contacts(book: str, text: str = "", kind: str = "", limit: int = 100) -> list[dict]:
+    """Vendors, customers, employees and other names, with the 1099 flag. kind: vendor, customer, employee or other."""
+    return queries.find_contacts(_conn(), _who()[0], _book(book), text, kind or None, limit)
+
+
+@mcp.tool()
+@refusing
+def find_entries(book: str, start: str = "", end: str = "", text: str = "", account: str = "", contact: str = "",
+                 kind: str = "", min_amount: str = "", max_amount: str = "", include_void: bool = False,
+                 limit: int = 50) -> list[dict]:
+    """Entries with their lines, newest first. Every filter given must match. text searches memo, doc number, line
+    descriptions, contact names and source. account is an id, number or full name. min_amount/max_amount are dollars,
+    compared with the entry total. kind: journal, expense, check, deposit, transfer, card_payment, payroll, opening, import."""
+    return queries.find_entries(_conn(), _who()[0], _book(book), start=start or None, end=end or None, text=text,
+                                account=account or None, contact=contact or None, kind=kind or None,
+                                min_cents=cmd.cents(min_amount) if min_amount else None,
+                                max_cents=cmd.cents(max_amount) if max_amount else None,
+                                include_void=include_void, limit=limit)
+
+
+@mcp.tool()
+@refusing
+def get_entry(book: str, entry: str) -> dict:
+    """One entry by id or by its number in the book, with its lines and history (posted, voided, by whom, how), and
+    form: an expense, check, deposit or transfer in the shape post_transaction takes (null for any other entry)."""
+    e = queries.get_entry(_conn(), _who()[0], _book(book), entry)
+    e["form"] = forms.shape(_conn(), e)
+    return e
+
+
+@mcp.tool()
+@refusing
+def trial_balance(book: str, as_of: str) -> dict:
+    """Debit and credit columns per account as of a date. P&L accounts show the fiscal year to date; earlier years are
+    in Retained Earnings. Totals always agree."""
+    return reports.trial_balance(_conn(), _who()[0], _book(book), as_of)
+
+
+@mcp.tool()
+@refusing
+def statement_package(book: str, month: str, by_class: bool = False, out_dir: str = "") -> dict:
+    """Build the client's monthly statement package PDF (cover, balance sheet, P&L for the month and year to date;
+    by_class adds the year to date by class). month is YYYY-MM. Writes a file only, never the ledger: to out_dir, or
+    LEDGER_OUTPUT_DIR, or ~/restbooks-out/<book>. Refuses if the balance sheet does not balance or disagrees with the
+    P&L. Also says what is not yet reconciled through the month end and what is still in the bank inbox: tell the
+    person before they send it."""
+    _this_machine("statement_package")      # over HTTP the web client's Reports page has the same PDF to download
+    firm_id, _ = _who()
+    b = queries.find_book(_conn(), firm_id, book)
+    where = out_dir or os.environ.get("LEDGER_OUTPUT_DIR") or str(db.home_folder("restbooks-out", "qb-clone-out") / b["name"])
+    return package.build(_conn(), firm_id, b["id"], month, where, by_class=by_class)
+
+
+@mcp.tool()
+@refusing
+def report_1099(book: str, year: int, threshold: str = "") -> dict:
+    """1099-NEC/MISC for a calendar year, cash basis, from bank payments only (cards and payroll excluded): vendors
+    marked for a 1099 at or over the threshold with a box hint (file), unmarked vendors over it (review: mark them with
+    update_contact or say why not), and bank payments with no vendor (unnamed). Threshold defaults to $600 through
+    2025 and $2,000 from 2026; pass one to override. Tax ids and addresses live with the filing service, not here."""
+    return reports.report_1099(_conn(), _who()[0], _book(book), year, threshold=threshold or None)
+
+
+@mcp.tool()
+@refusing
+def profit_loss(book: str, start: str, end: str, by: str = "total", class_name: str = "") -> dict:
+    """Profit and loss for a period. Amounts shown as a reader expects: income and expenses both positive.
+    by: total, month or class (one column each plus Total). class_name limits it to one class."""
+    conn = _conn()
+    b = _book(book)
+    class_id = None
+    if class_name:
+        class_id = cmd._resolve_named(conn, b, "class", class_name, "class")
+    return reports.profit_loss(conn, _who()[0], b, start, end, by=by, class_id=class_id)
+
+
+@mcp.tool()
+@refusing
+def balance_sheet(book: str, as_of: str) -> dict:
+    """Assets, liabilities and equity as of a date, with this fiscal year's net income as its own equity line.
+    balanced says whether assets equal liabilities plus equity (it always should)."""
+    return reports.balance_sheet(_conn(), _who()[0], _book(book), as_of)
+
+
+@mcp.tool()
+@refusing
+def general_ledger(book: str, start: str, end: str, account: str = "") -> list[dict]:
+    """Every posted line in a period, by account, with opening balance, running balance and closing balance
+    (signed debit-positive). Give an account to see one."""
+    return reports.general_ledger(_conn(), _who()[0], _book(book), start, end, account=account or None)
+
+
+@mcp.tool()
+@refusing
+def audit_log(book: str, limit: int = 50) -> list[dict]:
+    """The latest writes to a book: who (person, agent or import), what, when and how it arrived."""
+    return queries.audit_log(_conn(), _who()[0], _book(book), limit)
+
+
+# ---- writes
+
+@mcp.tool()
+@refusing
+def post_entry(book: str, date: str, lines: list[dict], kind: str = "journal", memo: str = "", doc_number: str = "",
+               contact: str = "", dry_run: bool = True) -> dict:
+    """Post one balanced entry. lines: [{"account": "<id, number or full name>", "debit": "125.00" | "credit": "125.00",
+    "description": "...", "class": "<name>", "contact": "<name>"}]. Debits must equal credits. dry_run defaults to true:
+    show the person the result, then call again with dry_run false."""
+    return _write(cmd.post_entry, dry_run, _book(book), date, lines, kind=kind, memo=memo or None,
+                  doc_number=doc_number or None, contact=contact or None)
+
+
+@mcp.tool()
+@refusing
+def void_entry(book: str, entry_id: str, reason: str, dry_run: bool = True) -> dict:
+    """Void an entry in an open period. It stays in the register marked void and stops posting. Needs a reason."""
+    return _write(cmd.void_entry, dry_run, _book(book), entry_id, reason)
+
+
+@mcp.tool()
+@refusing
+def replace_entry(book: str, entry_id: str, date: str, lines: list[dict], reason: str, kind: str = "", memo: str = "",
+                  doc_number: str = "", contact: str = "", dry_run: bool = True) -> dict:
+    """Correct an entry: voids it and posts the corrected version linked to it. Same line format as post_entry."""
+    fields = {k: v for k, v in (("kind", kind), ("memo", memo), ("doc_number", doc_number), ("contact", contact)) if v}
+    return _write(cmd.replace_entry, dry_run, _book(book), entry_id, date, lines, reason=reason, **fields)
+
+
+@mcp.tool()
+@refusing
+def post_transaction(book: str, kind: str, date: str, account: str = "", lines: list[dict] | None = None, contact: str = "",
+                     from_account: str = "", to_account: str = "", amount: str = "", memo: str = "", doc_number: str = "",
+                     replaces: str = "", reason: str = "", dry_run: bool = True) -> dict:
+    """Post an expense, check, deposit, transfer, card_credit or card_payment (kind) as its form takes it, without
+    working out debits and credits.
+    expense, check: account (paid from: a bank or card account; a check only a bank account), contact (payee) and
+    lines [{"account": "<category>", "amount": "120.00", "description": "...", "class": "<name>"}]. The account is credited
+    the total and each line debited; a negative amount turns that line round (a refund on the same slip).
+    deposit: account (a bank account) and lines as above, each with "contact" (received from). The account is debited
+    the total and each line credited; a negative amount is a debit (a fee taken out).
+    transfer: from_account, to_account (two different balance sheet accounts) and amount, above zero.
+    card_credit (a refund or return on a credit card): account (the credit card account), contact and lines as on an
+    expense. The card is debited the total and each line credited. It is stored as kind expense.
+    card_payment (pay down a credit card): from_account (the bank account that paid), to_account (the credit card),
+    amount above zero, and optionally contact (the payee). Credits the bank, debits the card.
+    doc_number is the check or reference number. With replaces (an entry id or number) and reason it corrects that
+    entry instead: the old one is voided and this one posted linked to it (get_entry gives form: an entry in this shape,
+    or null when it only fits replace_entry). Anything else is a journal entry: post_entry. Returns what post_entry returns."""
+    return _write(forms.post_transaction, dry_run, _book(book), kind, date, account=account or None, lines=lines,
+                  contact=contact or None, from_account=from_account or None, to_account=to_account or None,
+                  amount=amount or None, memo=memo or None, doc_number=doc_number or None, replaces=replaces or None,
+                  reason=reason or None)
+
+
+@mcp.tool()
+@refusing
+def add_book(name: str, legal_name: str = "", fiscal_year_start_month: int = 1, dry_run: bool = True) -> dict:
+    """Add a client: a new, empty book with its Retained Earnings account (the Add client drawer). name is the one
+    shown in the client list and must be new in the firm; legal_name is printed on reports; fiscal_year_start_month
+    is 1 to 12. The result is the new book's id. Firm-wide, recorded in the audit log. Check list_books first."""
+    return _firm_write(cmd.create_book, dry_run, name, legal_name=legal_name.strip() or None,
+                       fiscal_year_start_month=fiscal_year_start_month)
+
+
+@mcp.tool()
+@refusing
+def add_account(book: str, name: str, type: str, number: str = "", parent: str = "", tax_line: str = "",
+                detail_type: str = "", description: str = "", dry_run: bool = True) -> dict:
+    """Add an account. A sub-account (parent given) has its parent's type. Look with find_accounts first."""
+    return _write(cmd.add_account, dry_run, _book(book), name, type, number=number or None, parent=parent or None,
+                  tax_line=tax_line or None, detail_type=detail_type or None, description=description or None)
+
+
+@mcp.tool()
+@refusing
+def update_account(book: str, account: str, name: str = "", number: str = "", tax_line: str = "", detail_type: str = "",
+                   description: str = "", active: bool | None = None, type: str = "", dry_run: bool = True) -> dict:
+    """Rename, renumber, set the tax line or detail type, deactivate (needs a zero balance) or reactivate an account.
+    The type changes only while nothing has posted to it."""
+    changes = {k: v for k, v in (("name", name), ("number", number), ("tax_line", tax_line), ("detail_type", detail_type),
+                                 ("description", description), ("type", type)) if v}
+    if active is not None:
+        changes["active"] = active
+    if not changes:
+        raise CommandError("Nothing to change.")
+    return _write(cmd.update_account, dry_run, _book(book), account, **changes)
+
+
+@mcp.tool()
+@refusing
+def staff_members() -> list[dict]:
+    """Who may sign in to the hosted app for this firm: name, sign-in email, active, linked (has signed in), open sessions."""
+    from . import signin
+    return signin.staff_list(_conn(), _who()[0])
+
+
+@mcp.tool()
+@refusing
+def set_staff_signin(name: str, email: str = "", active: bool | None = None, reset_link: bool = False,
+                     dry_run: bool = True) -> dict:
+    """Give a person sign-in access to the hosted app, or change it. A new name with an email adds a staff member;
+    an existing name with an email changes the address they sign in with (their sessions end). active=False turns
+    them off (sessions end, no sign-in), True back on. reset_link forgets the account linked at their first sign-in.
+    Firm-wide, not per book. Recorded in the audit log under this agent. Check staff_members first."""
+    conn = _conn()
+    firm_id, actor = _who()
+    run = lambda: cmd.set_staff_signin(conn, firm_id, actor, name, email=email or None, active=active,
+                                       reset_link=reset_link, via="mcp")
+    if not dry_run:
+        return {"saved": True, "result": run()}
+    with conn.transaction() as tx:
+        out = run()
+        raise psycopg.Rollback(tx)
+    return {"dry_run": True, "saved": False, "would_return": out}
+
+
+@mcp.tool()
+@refusing
+def add_class(book: str, name: str, parent: str = "", dry_run: bool = True) -> dict:
+    """Add a class, optionally under a parent class."""
+    return _write(cmd.add_class, dry_run, _book(book), name, parent=parent or None)
+
+
+@mcp.tool()
+@refusing
+def add_contact(book: str, name: str, kind: str = "vendor", vendor_1099: bool = False, email: str = "",
+                dry_run: bool = True) -> dict:
+    """Add a vendor, customer, employee or other name. vendor_1099 marks a vendor who gets a 1099. Look with find_contacts first."""
+    return _write(cmd.add_contact, dry_run, _book(book), name, kind, vendor_1099=vendor_1099, email=email or None)
+
+
+@mcp.tool()
+@refusing
+def update_contact(book: str, contact: str, name: str = "", vendor_1099: bool | None = None, email: str = "",
+                   active: bool | None = None, dry_run: bool = True) -> dict:
+    """Rename a contact, set or clear the 1099 flag, change the email, deactivate or reactivate."""
+    changes = {k: v for k, v in (("name", name), ("email", email)) if v}
+    for k, v in (("vendor_1099", vendor_1099), ("active", active)):
+        if v is not None:
+            changes[k] = v
+    if not changes:
+        raise CommandError("Nothing to change.")
+    return _write(cmd.update_contact, dry_run, _book(book), contact, **changes)
+
+
+@mcp.tool()
+@refusing
+def close_books(book: str, through: str, reason: str = "", dry_run: bool = True) -> dict:
+    """Close the books through a date (YYYY-MM-DD): nothing on or before it can be posted or voided afterwards.
+    An earlier date reopens a period and needs a reason. A person should decide this; propose it, do not just do it."""
+    return _write(cmd.close_books, dry_run, _book(book), through, reason=reason or None)
+
+
+# ---- bank and card activity
+
+@mcp.tool()
+@refusing
+def bank_inbox(book: str) -> list[dict]:
+    """Per bank or card account: open lines, how many are ready (suggestion confidence 0.95 or more), how many have no
+    suggestion, and how many were posted, matched or excluded."""
+    return bank.inbox_summary(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def list_bank_lines(book: str, status: str = "new", account: str = "", start: str = "", end: str = "", needs_review: bool = False,
+                    text: str = "", limit: int = 100) -> list[dict]:
+    """Bank and card lines, oldest first, with their suggestion (kind post or match, account, contact, class, confidence,
+    reason, by: match, rule, history, agent or person). status: new, posted, matched, excluded or all. needs_review
+    lists only lines below 0.95 confidence. amount_cents is signed from the account's side: negative is money out."""
+    return bank.list_lines(_conn(), _who()[0], _book(book), status=status, account=account or None, start=start or None,
+                           end=end or None, max_confidence=0.95 if needs_review else None, text=text, limit=limit)
+
+
+@mcp.tool()
+@refusing
+def import_bank_file(book: str, account: str, path: str, format: str = "", sign: str = "auto", opening: str = "",
+                     closing: str = "", dry_run: bool = True) -> dict:
+    """Import a bank or card CSV, OFX or QFX file from this machine into the inbox, and suggest how to code each line.
+    account is the Bank or Credit Card account. Give the statement's opening and closing balance (dollars; for a card,
+    what is owed) so the lines are checked against it: if they do not tie, nothing is imported. sign: auto, as_is or flip.
+    Re-importing skips lines already in."""
+    _this_machine("import_bank_file")       # over HTTP: import_bank_rows
+    return _write(bank.import_file, dry_run, _book(book), account, path, format=format, sign=sign,
+                  opening=opening or None, closing=closing or None)
+
+
+@mcp.tool()
+@refusing
+def import_bank_rows(book: str, account: str, rows: list[dict], source: str, sign: str = "as_is", opening: str = "",
+                     closing: str = "", dry_run: bool = True) -> dict:
+    """Import lines read some other way (a statement PDF): rows [{"date": "2026-01-05", "amount": "-84.17",
+    "description": "...", "check_number": "1001"}], amount signed from the account's side (money out negative).
+    source names where they came from. Same tie-out and de-duplication as import_bank_file."""
+    return _write(bank.import_lines, dry_run, _book(book), account, rows, source=source, format="rows", sign=sign,
+                  opening=opening or None, closing=closing or None)
+
+
+@mcp.tool()
+@refusing
+def suggest_bank_lines(book: str) -> dict:
+    """Work the suggestions out again for every open line (after adding rules or posting entries). Suggestions made by
+    an agent or a person are kept. Changes nothing in the ledger."""
+    return bank.suggest(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def set_bank_suggestion(book: str, line_id: str, reason: str, account: str = "", confidence: float = 0.8, contact: str = "",
+                        class_name: str = "", memo: str = "", splits: list[dict] | None = None, dry_run: bool = True) -> dict:
+    """Record how you think a line should be coded and why (cite the document, the history or the rule of thumb), for a
+    person to accept. It does not post. confidence 0 to 1: be honest, the reviewer sees it. splits: [{"account": "...",
+    "amount": "50.00", "class": "..."}], positive, adding up to the line (a loan payment's principal and interest)."""
+    return _write(bank.set_suggestion, dry_run, _book(book), line_id, account or None, contact=contact or None,
+                  class_=class_name or None, memo=memo or None, reason=reason, confidence=confidence, splits=splits)
+
+
+@mcp.tool()
+@refusing
+def post_bank_lines(book: str, items: list[dict], dry_run: bool = True) -> dict:
+    """Post lines into the ledger, all or none. items: [{"line_id": "...", "account": "...", "contact": "...", "class": "...",
+    "memo": "...", "splits": [{"account": "...", "amount": "50.00", "class": "..."}]}]. With no account and no splits the
+    line's suggestion is used (a match suggestion matches instead of posting). Split amounts are positive and must add
+    up to the line."""
+    return _write(bank.post_lines, dry_run, _book(book), items)
+
+
+@mcp.tool()
+@refusing
+def post_suggested_bank_lines(book: str, min_confidence: float = 0.95, account: str = "", through: str = "",
+                              dry_run: bool = True) -> dict:
+    """Post or match every open line whose suggestion is at least min_confidence (default 0.95); the rest stay for review.
+    Run the dry run and tell the person how many lines it would post before running it for real."""
+    return _write(bank.post_suggested, dry_run, _book(book), min_confidence=min_confidence, account=account or None,
+                  through=through or None)
+
+
+@mcp.tool()
+@refusing
+def match_bank_line(book: str, line_id: str, ledger_line_id: str = "", with_line_ids: list[str] | None = None,
+                    also_ledger_line_ids: list[str] | None = None, adjustment: dict | None = None, dry_run: bool = True) -> dict:
+    """Mark a bank line as already in the ledger: it is this ledger line (get_entry lists line ids), or the suggested one.
+    Same account and amount required, or one line of an entry that lumps several bank items. with_line_ids: other bank
+    lines that make up the ledger line together with this one (a month's deposits booked as one); they must add up to
+    it exactly. A group suggestion brings its own lines. Nothing is posted.
+    One bank line that is several entries: give ledger_line_id and also_ledger_line_ids (bank_match_records lists the
+    free ledger lines on the account); they must add up to the bank line. adjustment {account, memo?, class?, amount?}
+    resolves a difference instead: what is left over is posted to that account as its own entry, dated as the bank
+    line, and matched with the rest (a fee the bank took out of a deposit). amount is optional and only checked: the
+    bank line's size less the entries'. Undoing the match voids that entry."""
+    return _write(bank.match_line, dry_run, _book(book), line_id, ledger_line_id or None, with_lines=with_line_ids,
+                  also_lines=also_ledger_line_ids or None, adjustment=adjustment or None)
+
+
+@mcp.tool()
+@refusing
+def bank_match_records(book: str, line_id: str, start: str = "", end: str = "", all_dates: bool = False, text: str = "",
+                       kind: str = "", both_ways: bool = False, limit: int = 500) -> dict:
+    """What a bank line could be matched to: every ledger line on its account that no bank line is matched to yet,
+    oldest first, each with ledger_line_id, entry_number, txn_date, kind, doc_number, contact, memo and amount_cents
+    (signed as the bank line is). By default from about three months before the bank line to one month after, going
+    the same way as the bank line; all_dates and both_ways lift those. text looks in the date, type, numbers, payee,
+    memo and amount. Pick the ones that add up to the bank line and pass them to match_bank_line."""
+    return bank.match_records(_conn(), _who()[0], _book(book), line_id, start=start or None, end=end or None, all_dates=all_dates,
+                              text=text, kind=kind, both_ways=both_ways, limit=limit)
+
+
+@mcp.tool()
+@refusing
+def exclude_bank_line(book: str, line_id: str, reason: str, dry_run: bool = True) -> dict:
+    """Keep a line out of the books (a duplicate, a pending item, another entity's activity). Needs a reason."""
+    return _write(bank.exclude_line, dry_run, _book(book), line_id, reason)
+
+
+@mcp.tool()
+@refusing
+def undo_bank_line(book: str, line_id: str, reason: str, dry_run: bool = True) -> dict:
+    """Put a posted, matched or excluded line back in the inbox. A posted line's entry is voided (open periods only). A
+    line matched as part of a group goes back with the whole group."""
+    return _write(bank.undo_line, dry_run, _book(book), line_id, reason)
+
+
+@mcp.tool()
+@refusing
+def recategorize_bank_line(book: str, line_id: str, reason: str, account: str = "", splits: list[dict] | None = None,
+                           contact: str = "", class_name: str = "", memo: str = "", clear: list[str] | None = None,
+                           dry_run: bool = True) -> dict:
+    """Change the category, payee, class, memo or splits of a bank line already posted, in place: its entry is voided
+    and a corrected one posted, linked to it, and the line points at the new entry. Give only what changes: anything
+    left out stays as the entry has it now. account, or splits [{"account", "amount": "40.00", "class", "memo"}]: giving
+    one replaces the other. To remove the payee, class or memo, name it in clear: ["contact"], ["class"], ["memo"].
+    Refused in a closed period, when the entry is cleared in a reconciliation, when another bank line is matched to the
+    entry, and for a matched line (undo_bank_line, then post it). list_bank_lines status posted gives line ids."""
+    given = {"contact": contact, "class": class_name, "memo": memo}
+    wrong = [x for x in clear or [] if x not in given]
+    if wrong:
+        raise CommandError(f"clear takes contact, class or memo, not {', '.join(map(repr, wrong))}.")
+    both = [x for x in clear or [] if given[x]]
+    if both:
+        raise CommandError(f"{both[0]} is both given and in clear: give the new value, or clear it.")
+    keep = {k: "" if k in (clear or []) else v or None for k, v in given.items()}      # None: as it is now. "": cleared.
+    return _write(bank.recategorize_line, dry_run, _book(book), line_id, account=account or None, splits=splits or None,
+                  contact=keep["contact"], class_=keep["class"], memo=keep["memo"], reason=reason)
+
+
+@mcp.tool()
+@refusing
+def list_bank_rules(book: str) -> list[dict]:
+    """The book's bank rules in the order they are tried (position 1 first; the first that matches a line wins), with
+    each one's name, conditions, what it sets, and how many open lines it is suggesting right now."""
+    return rules.list_rules(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def propose_bank_rules(book: str, min_times: int = 3) -> list[dict]:
+    """Payees coded to the same account min_times or more with no rule yet: rules worth offering the person."""
+    return bank.propose_rules(_conn(), _who()[0], _book(book), min_times)
+
+
+@mcp.tool()
+@refusing
+def add_bank_rule(book: str, match_text: str = "", account: str = "", bank_account: str = "", direction: str = "any", min_amount: str = "",
+                  max_amount: str = "", contact: str = "", class_name: str = "", memo: str = "", name: str = "",
+                  conditions: list[dict] | None = None, match_any: bool = False, dry_run: bool = True) -> dict:
+    """Lines whose description holds every word of match_text are suggested to account (confidence 0.95). bank_account
+    limits it to one bank or card account; direction in, out or any; min_amount/max_amount in dollars. Open lines are
+    re-suggested at once. Rules suggest; posting still goes through post_bank_lines or post_suggested_bank_lines.
+    Instead of match_text, conditions gives the Rules screen's tests: [{field, op, value}] with field description
+    (op contains, not_contains, is) or amount (op is, at_least, at_most; value in dollars); match_any true means one
+    condition is enough. name is what the rule is called. The new rule is tried last: move_bank_rule changes that."""
+    if not account:
+        raise CommandError("account is needed: the category a matching line is suggested to.")
+    return _write(rules.add_rule, dry_run, _book(book), account, name=name or None, conditions=conditions, match_any=match_any,
+                  match_text=match_text or None, bank_account=bank_account or None,
+                  direction=direction, min_amount=min_amount or None, max_amount=max_amount or None,
+                  contact=contact or None, class_=class_name or None, memo=memo or None)
+
+
+@mcp.tool()
+@refusing
+def update_bank_rule(book: str, rule_id: str, name: str = "", conditions: list[dict] | None = None, match_any: bool | None = None,
+                     account: str = "", bank_account: str = "", direction: str = "", contact: str = "", class_name: str = "",
+                     memo: str = "", clear: list[str] | None = None, active: bool | None = None, dry_run: bool = True) -> dict:
+    """Change a bank rule; only what is given changes. conditions replaces the whole list (as add_bank_rule takes it).
+    clear names what to empty: any of bank_account (the rule then applies to every account), contact, class_name, memo.
+    Open lines are re-suggested at once."""
+    changes = {k: v for k, v in (("name", name), ("account", account), ("bank_account", bank_account), ("direction", direction),
+                                 ("contact", contact), ("class_", class_name), ("memo", memo)) if v}
+    if conditions is not None:
+        changes["conditions"] = conditions
+    for k, v in (("match_any", match_any), ("active", active)):
+        if v is not None:
+            changes[k] = v
+    for k in clear or []:
+        if k not in ("bank_account", "contact", "class_name", "memo"):
+            raise CommandError("clear takes bank_account, contact, class_name or memo.")
+        changes["class_" if k == "class_name" else k] = None
+    if not changes:
+        raise CommandError("Nothing to change.")
+    return _write(rules.update_rule, dry_run, _book(book), rule_id, **changes)
+
+
+@mcp.tool()
+@refusing
+def move_bank_rule(book: str, rule_id: str, position: int, dry_run: bool = True) -> dict:
+    """Put a bank rule at a place in the order rules are tried (1 is first; the first rule that matches a line wins)."""
+    return _write(rules.move_rule, dry_run, _book(book), rule_id, position)
+
+
+@mcp.tool()
+@refusing
+def delete_bank_rule(book: str, rule_id: str, dry_run: bool = True) -> dict:
+    """Delete a bank rule (set_bank_rule_active turns one off and keeps it). Entries already posted stay as they are."""
+    return _write(rules.delete_rule, dry_run, _book(book), rule_id)
+
+
+@mcp.tool()
+@refusing
+def set_bank_rule_active(book: str, rule_id: str, active: bool, dry_run: bool = True) -> dict:
+    """Turn a bank rule off or back on."""
+    return _write(bank.set_rule_active, dry_run, _book(book), rule_id, active)
+
+
+# ---- reconciliation
+
+@mcp.tool()
+@refusing
+def list_reconciliations(book: str, account: str = "") -> list[dict]:
+    """Reconciliations of the book's bank and card accounts (or one account): date, balances, status, lines cleared."""
+    return recon.list_reconciliations(_conn(), _who()[0], _book(book), account or None)
+
+
+@mcp.tool()
+@refusing
+def reconciliation_status(book: str, account: str, reconciliation_id: str = "") -> dict:
+    """The reconciliation in progress on an account (or a given one): opening, cleared in and out, cleared balance,
+    statement ending, difference, the lines still uncleared by the statement date (uncleared, with line ids), the lines
+    cleared in it so far (cleared, with line ids; empty once it is finished: reconciliation_report lists them then),
+    bank lines still in the inbox, and hints such as a line whose clearing alone would balance it. Each list stops at
+    300 lines; uncleared_count is the full count. Amounts: + money in, - money out."""
+    return recon.status(_conn(), _who()[0], _book(book), account, reconciliation_id or None)
+
+
+@mcp.tool()
+@refusing
+def reconciliation_report(book: str, reconciliation_id: str) -> dict:
+    """A finished reconciliation's kept report: balances, every cleared line, the outstanding items, and the book
+    balance on the statement date with whether it ties."""
+    return recon.report(_conn(), _who()[0], _book(book), reconciliation_id)
+
+
+@mcp.tool()
+@refusing
+def set_reconciliation_baseline(book: str, account: str, as_of: str, balance: str, outstanding_line_ids: list[str] | None = None,
+                                dry_run: bool = True) -> dict:
+    """Start a converted account (its history came from QuickBooks): everything on it dated on or before as_of counts
+    as cleared, except items still outstanding then. Those the bank feed shows clearing after as_of are found on their
+    own; name any others. balance is the statement's balance on as_of (for a card, what was owed); the cleared lines
+    must come to it exactly. Only before the account's first reconciliation."""
+    return _write(recon.set_baseline, dry_run, _book(book), account, as_of, balance, outstanding=outstanding_line_ids)
+
+
+@mcp.tool()
+@refusing
+def start_reconciliation(book: str, account: str, statement_date: str, ending_balance: str, opening_balance: str = "",
+                         service_charge: str = "", service_charge_account: str = "", service_charge_date: str = "",
+                         interest_earned: str = "", interest_account: str = "", interest_date: str = "",
+                         dry_run: bool = True) -> dict:
+    """Begin reconciling an account to a statement (ending balance in dollars; for a card, what is owed). The opening
+    is the last reconciliation's ending; give opening_balance only for an account's first, with no baseline. Lines
+    the bank feed proves by the statement date are cleared at once; the result is reconciliation_status.
+    A service charge or interest earned that the statement shows and the books lack can be posted in the same step:
+    service_charge (dollars) with service_charge_account (an expense account), interest_earned with interest_account
+    (an income account); each date defaults to the statement date. Each posts one entry, cleared in this
+    reconciliation and listed under posted. The dry run shows them. Leave them out when the bank feed already brought
+    the charge in (or post it yourself with post_entry)."""
+    extra = lambda amount, acct, when: {"amount": amount, "account": acct or None, "date": when or None} if amount else None
+    return _write(recon.start, dry_run, _book(book), account, statement_date, ending_balance, opening=opening_balance or None,
+                  service_charge=extra(service_charge, service_charge_account, service_charge_date),
+                  interest=extra(interest_earned, interest_account, interest_date))
+
+
+@mcp.tool()
+@refusing
+def clear_reconciliation_lines(book: str, account: str, line_ids: list[str], cleared: bool = True, dry_run: bool = True) -> dict:
+    """Clear (or, with cleared false, unclear) ledger lines in the reconciliation in progress. Line ids come from
+    reconciliation_status. Returns the new difference."""
+    return _write(recon.set_cleared, dry_run, _book(book), account, line_ids, cleared)
+
+
+@mcp.tool()
+@refusing
+def edit_reconciliation(book: str, account: str, statement_date: str = "", ending_balance: str = "", opening_balance: str = "",
+                        dry_run: bool = True) -> dict:
+    """Correct the statement date or ending balance (dollars) of the reconciliation in progress; give only what
+    changes. Cleared lines stay cleared, except: a date moved earlier unclears lines that no longer fall on the
+    statement (lines_uncleared), and a date moved later clears what the bank feed proves in the added days
+    (auto_cleared). The date must stay after the last finished reconciliation's. opening_balance only on an account's
+    first reconciliation with no baseline. The result is reconciliation_status, with was (the values before)."""
+    return _write(recon.edit_statement, dry_run, _book(book), account, statement_date=statement_date or None,
+                  ending=ending_balance or None, opening=opening_balance or None)
+
+
+@mcp.tool()
+@refusing
+def finish_reconciliation(book: str, account: str, dry_run: bool = True) -> dict:
+    """Finish the reconciliation in progress. Refused unless the difference is zero. The reconciliation is then
+    frozen and its report kept; entries with cleared lines cannot be voided until it is undone."""
+    return _write(recon.finish, dry_run, _book(book), account)
+
+
+@mcp.tool()
+@refusing
+def undo_reconciliation(book: str, account: str, reason: str, dry_run: bool = True) -> dict:
+    """Undo the account's latest reconciliation, in progress or finished: its lines go back to uncleared. The record
+    stays, marked undone, with the reason."""
+    return _write(recon.undo, dry_run, _book(book), account, reason)
+
+
+if __name__ == "__main__":
+    mcp.run()

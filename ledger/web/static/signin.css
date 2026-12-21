@@ -1,0 +1,33 @@
+/* The sign-in page of the hosted app (ledger/web/login.html). Uses app.css's colours and buttons. */
+
+body.signin { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
+body.signin main { width: 380px; max-width: 100%; padding: 32px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: var(--shadow); text-align: center; }
+.signin-brand { display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 700; font-size: 17px;
+  letter-spacing: -.01em; margin-bottom: 18px; }
+.signin-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 7px;
+  background: var(--nav-bg); color: var(--accent); font-weight: 700; }
+body.signin h1 { margin-bottom: 6px; }
+.signin-said { color: var(--muted); }
+#neon-signin, #open-signin { margin-top: 20px; }
+#neon-signin .btn, #open-signin .btn { width: 100%; justify-content: center; height: 38px; }
+#neon-signin form.code, #open-signin form.code { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; text-align: left; }
+#neon-signin form.code .or, #open-signin .or { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+#neon-signin form.code label, #open-signin form.code label { font-size: 13px; font-weight: 600; }
+#neon-signin form.code input, #open-signin form.code input { height: 36px; width: 100%; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: #fff; }
+#neon-signin form.code input:focus, #open-signin form.code input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(53, 87, 214, .16); }
+#neon-code, #open-signin #code { letter-spacing: .2em; }
+#neon-code-back { border: 0; background: none; padding: 4px 0 0; color: var(--brand); align-self: center; font-size: 13px; cursor: pointer; }
+#neon-status { margin-top: 14px; font-size: 13px; color: var(--text); }
+#neon-signin button:disabled { opacity: .6; cursor: default; }
+
+/* Back from Google (body.returning): the app's frame loading, not the form, until the sign-in finishes or fails. */
+.signin-wait { display: none; }
+body.signin.returning main { visibility: hidden; }
+body.signin.returning .signin-wait { display: block; position: fixed; inset: 0; background: var(--bg); z-index: 10; }
+.signin-wait-rail { position: absolute; left: 0; top: 0; bottom: 0; width: var(--rail-width, 76px); background: var(--rail, #0d3b45); }
+.signin-wait-top { position: absolute; left: var(--rail-width, 76px); right: 0; top: 0; height: var(--topbar-height, 56px);
+  background: var(--card); border-bottom: 1px solid var(--line); }
+.signin-wait .spin { position: absolute; left: calc(50% + 38px); top: 45%; }
+#open-signin .or { text-align: center; color: var(--muted); font-size: 13px; margin: 18px 0 -8px; }
+#open-signin .again { margin-top: 12px; font-size: 13px; }

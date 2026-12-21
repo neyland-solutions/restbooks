@@ -1,0 +1,17 @@
+# Everything for local development and the tests:  pip install -r requirements-dev.txt
+#
+# The first block is what the web app needs when hosted. It is repeated from pyproject.toml, which is the
+# list a host installs; tests/test_deploy.py fails if the two differ.
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
+starlette>=1.10
+python-multipart>=0.0.9
+httpx>=0.27
+pyjwt[crypto]>=2.8
+mcp>=2.3,<3
+fpdf2>=2.8
+
+# Local only. None of these is listed for the host.
+uvicorn>=0.57        # the web server for `python -m ledger web`; a host brings its own (mcp installs it too)
+pgserver>=0.1.4      # the local dev database
+pytest>=8

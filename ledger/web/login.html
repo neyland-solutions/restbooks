@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{title}} · RestBooks</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/signin.css">
+</head>
+<!-- The sign-in page of the hosted app. Stands alone: no menu, nobody is signed in here. Google, or a code
+     sent to the person's email; no password and no sign-up. The two scripts are this site's own files:
+     Neon's client built into one bundle (see static/neon-auth.bundle.txt), and neon-signin.js, which runs
+     the button and the two small forms. The forms stay hidden until that script is running, so nothing
+     here can be submitted to this server by a browser without it. Filled in by ledger/web/auth.py. -->
+<body class="signin{{body_class}}">
+<div class="signin-wait" aria-hidden="true"><div class="signin-wait-rail"></div><div class="signin-wait-top"></div><div class="spin"></div></div>
+<main>
+  <div class="signin-brand"><span class="signin-mark">R</span>RestBooks</div>
+  <h1>{{title}}</h1>
+  <p class="signin-said"{{message_hidden}}>{{message}}</p>
+  <div id="neon-signin" data-auth-url="{{auth_url}}" data-base-url="{{base_url}}" data-next="{{next}}" data-signed-out="{{signed_out}}">
+    <button class="btn btn-primary" id="neon-google" type="button">Sign in with Google</button>
+    <form id="neon-code-send" class="code" hidden>
+      <p class="or">or get a code by email</p>
+      <label for="neon-email">Email</label>
+      <input id="neon-email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+      <button class="btn" type="submit">Email me a code</button>
+    </form>
+    <form id="neon-code-check" class="code" hidden>
+      <label for="neon-code">Code from the email</label>
+      <input id="neon-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,10}" maxlength="10" required>
+      <button class="btn btn-primary" type="submit">Sign in</button>
+      <button id="neon-code-back" type="button">Use a different email</button>
+    </form>
+    <p id="neon-status" role="status" aria-live="polite" hidden></p>
+    <noscript><p>Signing in needs JavaScript turned on in this browser.</p></noscript>
+  </div>
+  <script src="/static/neon-auth.bundle.js" defer></script>
+  <script src="/static/neon-signin.js" defer></script>
+</main>
+</body>
+</html>

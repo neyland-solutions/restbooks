@@ -1,0 +1,43 @@
+# Never uploaded to Vercel. The web app needs ledger/ (with ledger/web/login.html and ledger/web/static),
+# pyproject.toml and vercel.json, and nothing else.
+
+# Local settings and secrets
+.env
+.env.*
+.neon
+.vercel/
+*.local.*
+
+# Local tools, caches and anything with client data in it
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+*.xlsx
+*.csv
+*.ofx
+*.qfx
+*.qbo
+*.pdf
+*.zip
+*.db
+*.sqlite
+
+# Parts of the project that stay on the owner's machine
+tests/
+docs/
+schema/
+requirements-dev.txt
+README.md
+PROJECT.md
+CLAUDE.md
+.claude/
+.mcp.json
+ledger/__main__.py
+ledger/demo.py
+ledger/qbo.py
+ledger/importer.py
+ledger/web/README.md

@@ -1,0 +1,54 @@
+# The whole app on one machine: Postgres 16 and the web app. Settings come from the file .env beside this
+# one (scripts/setup.sh makes it; .env.example lists every setting). Start: docker compose up -d
+#
+# The app is published on this machine only (127.0.0.1). To reach it from other machines, put a reverse
+# proxy with TLS in front (Caddy, nginx, Traefik), set LEDGER_BASE_URL to its https address and
+# LEDGER_PROXY_HOPS=1. Codes printed to the log (LEDGER_EMAIL_CODES_TO_LOG) work only at a localhost address.
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (scripts/setup.sh makes one)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8000"
+    environment:
+      LEDGER_DATABASE_URL: postgresql://ledger:${POSTGRES_PASSWORD}@db:5432/ledger
+      LEDGER_BASE_URL: ${LEDGER_BASE_URL:-http://localhost:8080}
+      LEDGER_PROXY_HOPS: ${LEDGER_PROXY_HOPS:-0}
+      LEDGER_SESSION_HOURS: ${LEDGER_SESSION_HOURS:-}
+      LEDGER_SESSION_IDLE_MINUTES: ${LEDGER_SESSION_IDLE_MINUTES:-}
+      # Sign-in: email codes (an SMTP server, or the log for a first try) and/or OpenID Connect.
+      LEDGER_EMAIL_CODES_TO_LOG: ${LEDGER_EMAIL_CODES_TO_LOG:-}
+      LEDGER_SMTP_HOST: ${LEDGER_SMTP_HOST:-}
+      LEDGER_SMTP_PORT: ${LEDGER_SMTP_PORT:-}
+      LEDGER_SMTP_SECURITY: ${LEDGER_SMTP_SECURITY:-}
+      LEDGER_SMTP_USER: ${LEDGER_SMTP_USER:-}
+      LEDGER_SMTP_PASSWORD: ${LEDGER_SMTP_PASSWORD:-}
+      LEDGER_SMTP_FROM: ${LEDGER_SMTP_FROM:-}
+      LEDGER_OIDC_ISSUER: ${LEDGER_OIDC_ISSUER:-}
+      LEDGER_OIDC_CLIENT_ID: ${LEDGER_OIDC_CLIENT_ID:-}
+      LEDGER_OIDC_CLIENT_SECRET: ${LEDGER_OIDC_CLIENT_SECRET:-}
+      LEDGER_OIDC_LABEL: ${LEDGER_OIDC_LABEL:-}
+      # Agents over HTTP (/mcp) with per-agent tokens: python -m ledger agent create
+      LEDGER_MCP_HTTP: ${LEDGER_MCP_HTTP:-0}
+
+volumes:
+  pgdata:

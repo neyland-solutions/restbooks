@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RestBooks</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/banking.css">
+  <link rel="stylesheet" href="/static/reconcile.css">
+  <link rel="stylesheet" href="/static/rules.css">
+  <link rel="stylesheet" href="/static/journal.css">
+</head>
+<body>
+  <div class="shell" id="shell">
+    <aside class="rail" id="rail" aria-label="Main"></aside>
+    <div class="main">
+      <header class="topbar" id="topbar"></header>
+      <div class="body" id="body">
+        <main class="page" id="page" tabindex="-1"></main>
+      </div>
+    </div>
+  </div>
+  <div id="overlays"></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">RestBooks needs JavaScript turned on.</p></noscript>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

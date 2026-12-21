@@ -1,0 +1,35 @@
+# What a host needs to run the web app (ledger/web), and nothing else. Vercel reads this file: the entry
+# point, the Python version and the dependencies to install.
+#
+# Local development and the tests need more (the local database, pytest, a web server):
+# `pip install -r requirements-dev.txt` installs this list and those. tests/test_deploy.py fails if the two
+# files drift apart, or if the web app starts importing something that is not listed here.
+
+[project]
+name = "restbooks"
+version = "0.1.0"
+description = "General ledger for accounting firms."
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",          # the hosted app's connections, one per request (ledger/db.py)
+    "starlette>=1.10",
+    "python-multipart>=0.0.9",    # the bank file upload on the Banking page
+    "httpx>=0.27",                # fetches Neon Auth's published keys (ledger/web/neonauth.py)
+    "pyjwt[crypto]>=2.8",         # checks the sign-in token's signature
+    "mcp>=2.3,<3",                # the agent tool server (ledger/server.py); on the host only loaded when LEDGER_MCP_HTTP=1
+    "fpdf2>=2.8",                 # the monthly statement package PDF (ledger/package.py)
+]
+
+# Not a package to build and install: the host installs the dependencies and runs the code as it lies in
+# the repository (the sign-in page and static files are found next to ledger/web/app.py).
+[tool.uv]
+package = false
+
+[tool.vercel]
+entrypoint = "ledger.web.app:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

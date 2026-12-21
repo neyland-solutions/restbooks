@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "restbooks": {
+      "command": ".venv/Scripts/python.exe",
+      "args": ["-m", "ledger.server"],
+      "env": { "PYTHONPATH": ".", "LEDGER_FIRM": "<your firm>", "LEDGER_AGENT": "claude-code" }
+    }
+  }
+}
