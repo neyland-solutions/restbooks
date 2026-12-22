@@ -11,7 +11,7 @@ bank and card activity, code it, post journal entries, reconcile, and produce st
 | `schema/` | Numbered SQL migrations (schema `gl`) |
 | `ledger/db.py` | Connection (autocommit) and migrations. Local pgserver database in `~/restbooks-dev/` (or an existing `~/qb-clone-dev/`) unless `LEDGER_DATABASE_URL` is set |
 | `ledger/commands.py` | Every write: firms, actors, books, accounts, classes, contacts, entries, void, replace, close |
-| `ledger/reports.py` | Trial balance, P&L (total, by month, by class), balance sheet, general ledger, 1099 |
+| `ledger/reports.py` | Trial balance, P&L (total, by month, by class), provider summary, balance sheet, general ledger, 1099 |
 | `ledger/audit.py` | Row helpers and the audit trail |
 | `ledger/queries.py` | Reads that are not reports: books, accounts, classes, contacts, entries, audit log |
 | `ledger/importer.py` | Import a book from a source-neutral bundle and tie it out to the source's trial balances |
@@ -19,7 +19,7 @@ bank and card activity, code it, post journal entries, reconcile, and produce st
 | `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
 | `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
 | `ledger/recon.py` | Reconciliation: baseline for converted accounts, start (auto-clears what the bank feed proves), edit the statement date or balance, clear, status with hints, finish at zero difference, undo, kept reports |
-| `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class |
+| `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class and provider summary |
 | `ledger/server.py` | Agent tool server (MCP, stdio): 22 reads, 28 writes, every write with dry run (default on) |
 | `tests/` | pytest against a throwaway Postgres, made-up data |
 
@@ -69,9 +69,11 @@ LEDGER_FIRM="<firm>" LEDGER_AGENT="<agent>" .venv\Scripts\python.exe -m ledger.s
 - The agent named in `LEDGER_AGENT` is the actor on every write (`via` = `mcp`).
 - No token: local only. A hosted version needs per-agent keys first.
 - Reads: whoami, list_books, book_summary, find_accounts, list_classes, find_contacts, find_entries, get_entry,
-  trial_balance, profit_loss, balance_sheet, general_ledger, audit_log, report_1099, statement_package (writes a PDF file only).
+  trial_balance, profit_loss, provider_summary, balance_sheet, general_ledger, audit_log, report_1099,
+  default_class_suggestions, statement_package (writes a PDF file only).
 - Writes (dry_run defaults to true): post_entry, post_transaction (an expense, check, deposit or transfer as its form
-  takes it), void_entry, replace_entry, add_account, update_account, add_class, add_contact, update_contact, close_books.
+  takes it), void_entry, replace_entry, add_account, update_account (also an account's default class), add_class,
+  add_contact, update_contact, close_books, accept_default_classes, reclassify_lines (a posted line's class, in place).
 - Bank reads: bank_inbox, list_bank_lines (needs_review = below 0.95 confidence), list_bank_rules, propose_bank_rules.
 - Bank writes: import_bank_file, import_bank_rows, suggest_bank_lines, set_bank_suggestion, post_bank_lines,
   post_suggested_bank_lines, match_bank_line, exclude_bank_line, undo_bank_line, recategorize_bank_line, add_bank_rule,
@@ -114,7 +116,9 @@ python -m ledger import <bundle> --firm "<firm>"
 ## Monthly statement package
 
 `statement_package` (book, month) writes the PDF a client gets: a cover, the balance sheet at month end, and the
-P&L for the month and the year to date; `by_class` adds the year to date by class (landscape when wide). Letter
+P&L for the month and the year to date; `by_class` adds the year to date by class (landscape when wide);
+`by_provider` adds the provider summary for the month and the year to date (`split_overhead` shares the practice's net
+among the providers by collections). Letter
 paper, "No assurance is provided." on every page. It refuses if the balance sheet does not balance or its net income
 is not the P&L's, and says, without refusing, which bank and card accounts are not reconciled through the month end
 and how many bank lines are still in the inbox. Files go to `out_dir`, `LEDGER_OUTPUT_DIR`, or `~/restbooks-out/<book>` (or an existing `~/qb-clone-out/`).
@@ -162,7 +166,8 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
 ## Guarantees the database itself enforces
 
 - Entries balance and have two lines or more (deferred constraint triggers).
-- Lines cannot be changed or deleted; entries cannot be deleted; an entry changes only by being voided once.
+- Lines cannot be changed or deleted, except a line's class outside the closed period on an entry that is not void;
+  entries cannot be deleted; an entry changes only by being voided once.
 - Nothing posts or voids inside the closed period.
 - Lines only use accounts, classes and contacts from their own book.
 - The audit trail cannot be changed.

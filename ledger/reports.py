@@ -132,6 +132,98 @@ def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_
                        "Net Operating Income": operating, "Other Income": oi, "Other Expense": oe, "Net Income": net}}
 
 
+
+def provider_summary(conn, firm_id, book_id, start, end, *, split_overhead: bool = False) -> dict:
+    """What each provider (class) brought in and cost for a period, and what no provider carries, as one Practice
+    column. Amounts as a reader expects: income and expenses both positive. Rows are top-level accounts, their
+    sub-accounts rolled in: income (collections) first, then expenses. contribution = collections - expenses.
+
+    split_overhead shares the Practice column's net (its expenses less its income) among the providers by their
+    share of collections, as a separate block: the providers' own figures and the Total do not change."""
+    b = _book(conn, firm_id, book_id)
+    start, end = _date(start, "start"), _date(end, "end")
+    if end < start:
+        raise CommandError("The period ends before it starts.")
+    accts = _accounts(conn, b["id"])
+    by_id = {a["id"]: a for a in accts}
+
+    def root(a):
+        for _ in range(12):
+            if a["parent_id"] is None or a["parent_id"] not in by_id:
+                break
+            a = by_id[a["parent_id"]]
+        return a
+    cls = {r["id"]: r for r in audit.rows(conn, "select id, name, parent_id from class where book_id = %s", (b["id"],))}
+
+    def cname(cid):
+        c, parts = cls[cid], []
+        for _ in range(12):
+            parts.insert(0, c["name"])
+            if c["parent_id"] is None or c["parent_id"] not in cls:
+                break
+            c = cls[c["parent_id"]]
+        return ":".join(parts)
+    sums = conn.execute("select class_id, account_id, sum(amount_cents)::bigint from v_posting where book_id = %s and statement = 'PL' "
+                        "and txn_date between %s and %s group by class_id, account_id", (b["id"], start, end)).fetchall()
+    keys = sorted({cid for cid, _, _ in sums if cid is not None}, key=lambda c: cname(c).lower())
+    practice = any(cid is None for cid, _, _ in sums)
+    columns = [cname(c) for c in keys] + (["Practice"] if practice else []) + ["Total"]
+    col = {c: i for i, c in enumerate(keys)}
+    if practice:
+        col[None] = len(keys)
+    n = len(columns)
+    order = {}
+    for a in accts:                         # top-level accounts in chart order
+        r = root(a)
+        order.setdefault(r["id"], len(order))
+    groups = {"income": {}, "expenses": {}}
+    for cid, aid, amt in sums:
+        a = by_id[aid]
+        r = root(a)
+        revenue = a["classification"] == "Revenue"
+        g = groups["income" if revenue else "expenses"].setdefault(r["id"], {
+            "account_id": r["id"], "account": f"{r['number']} {r['name']}" if r["number"] else r["name"], "cents": [0] * n})
+        v = -amt if revenue else amt
+        g["cents"][col[cid]] += v
+        g["cents"][-1] += v
+
+    def rows(kind):
+        return sorted((g for g in groups[kind].values() if any(g["cents"])), key=lambda g: order[g["account_id"]])
+    income, expenses = rows("income"), rows("expenses")
+    coll = [sum(g["cents"][i] for g in income) for i in range(n)]
+    cost = [sum(g["cents"][i] for g in expenses) for i in range(n)]
+    contrib = [coll[i] - cost[i] for i in range(n)]
+    out = {"book": b["name"], "start": start, "end": end, "columns": columns, "providers": [cname(c) for c in keys],
+           "practice_column": practice, "income": income, "expenses": expenses,
+           "totals": {"Collections": coll, "Expenses": cost, "Contribution": contrib},
+           "contribution_pct": [round(100 * contrib[i] / coll[i], 1) if coll[i] > 0 else None for i in range(n)],
+           "overhead_split": None}
+    if split_overhead:
+        out["overhead_split"] = _split_overhead(keys, practice, coll, contrib, n)
+    return out
+
+
+def _split_overhead(keys, practice, coll, contrib, n) -> dict:
+    """The Practice column's net shared among the providers by share of collections, cents kept whole: the
+    remainder goes to the providers with the largest fractions."""
+    k = len(keys)
+    base = sum(max(coll[i], 0) for i in range(k))
+    if not practice or not k or base <= 0:
+        return {"basis": "share of collections", "applied": False,
+                "reason": "Nothing to share: there is no Practice column." if not practice or not k
+                else "Nothing to share by: the providers have no collections in this period."}
+    net = -contrib[k]                       # what the practice column costs (positive) or brings in (negative)
+    raw = [net * max(coll[i], 0) / base for i in range(k)]
+    share = [int(x) for x in raw]           # toward zero
+    left = net - sum(share)
+    step = 1 if left > 0 else -1
+    for i in sorted(range(k), key=lambda i: -abs(raw[i] - share[i]))[:abs(left)]:
+        share[i] += step
+    allocated = [-x for x in share] + [net, 0]
+    return {"basis": "share of collections", "applied": True,
+            "share_pct": [round(100 * max(coll[i], 0) / base, 1) for i in range(k)] + [None, None],
+            "allocated": allocated, "net_after": [contrib[i] + allocated[i] for i in range(n)]}
+
 def balance_sheet(conn, firm_id, book_id, as_of) -> dict:
     """Assets, liabilities and equity as of a date. Assets shown debit-positive, liabilities and
     equity credit-positive. Equity carries this fiscal year's Net Income as its own line, and

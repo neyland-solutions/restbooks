@@ -44,3 +44,21 @@ def test_package(conn, bk, tmp_path):
     assert out["pages"] == 3
     with pytest.raises(CommandError, match="YYYY-MM"):
         package.build(conn, firm_id, b, "Feb", tmp_path)
+
+
+def test_accounts_laid_out_as_a_tree():
+    """Sub-accounts sit under their parent by their own names, a parent's own amount is "- Other", and the
+    parent's total adds everything under it."""
+    from ledger.package import _tree, _tree_total
+    rows = [{"account": "Admin:Rent", "cents": [100, 1000]},
+            {"account": "Supplies", "cents": [5, 50]},
+            {"account": "Admin", "cents": [1, 10]},
+            {"account": "Admin:Phone", "cents": [20, 200]},
+            {"account": "Admin:Phone:Cell", "cents": [3, 30]}]
+    tree = _tree(rows)
+    assert [n[0] for n in tree] == ["Admin", "Supplies"]
+    admin = tree[0]
+    assert admin[1] == [1, 10]
+    assert [c[0] for c in admin[2]] == ["Rent", "Phone"]
+    assert _tree_total(admin, 2) == [124, 1240]
+    assert _tree_total(admin[2][1], 2) == [23, 230]

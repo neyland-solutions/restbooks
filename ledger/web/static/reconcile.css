@@ -224,3 +224,4 @@
   .rec-top { position: static; }
   .rec-wrap { max-height: max(320px, calc(100vh - 220px)); }
 }
+.coa-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

@@ -161,6 +161,47 @@ const REPORTS = {
     },
   },
 
+  'provider-summary': {
+    title: 'Provider Summary',
+    defaults: (ctx) => ({ preset: 'this_year_to_date', ...presetRange('this_year_to_date', { fyStartMonth: fyMonth(ctx) }), split: '' }),
+    async controls(ctx, q) {
+      const dates = dateRange({ mode: 'range', preset: q.preset, start: q.start, end: q.end, fyStartMonth: fyMonth(ctx) });
+      const split = checkbox('Share practice overhead by collections', q.split === '1');
+      return { els: [dates.el, split], values: () => ({ ...dates.value(), split: split.box.checked ? '1' : '' }) };
+    },
+    async run(ctx, q) {
+      const d = await api.bget('/reports/provider-summary', { start: q.start, end: q.end, split_overhead: q.split === '1' ? 1 : '' });
+      if (!d.providers.length) {
+        return { book: d.book, title: 'Provider Summary', range: rangeText(d.start, d.end),
+          body: emptyState('No transaction in this period has a class.', 'Give accounts a default class on the Chart of accounts, and set the class on past transactions there.') };
+      }
+      const rows = (list) => list.map((r) => ({ label: r.account, values: r.cents }));
+      const nodes = [
+        { label: 'Collections', children: rows(d.income) },
+        { label: 'Expenses', children: rows(d.expenses) },
+        { label: 'Contribution', values: d.totals.Contribution, kind: 'grand' },
+      ];
+      const t = statement(d.columns, nodes);
+      const tbody = t.el.querySelector('tbody');
+      const pctRow = (label, list) => h('tr', { class: 'r-row' }, h('td', { class: 'label lvl-0 muted' }, h('span', { class: 'toggle-space' }), label),
+        list.map((v) => h('td', { class: 'al-right muted' }, v === null || v === undefined ? '' : `${v.toFixed(1)}%`)));
+      tbody.append(pctRow('Share of collections kept', d.contribution_pct));
+      const split = d.overhead_split;
+      let note = d.practice_column ? 'Practice: income and expenses not tagged to a provider (shared overhead). Sub-accounts are rolled into their parent.'
+        : 'Sub-accounts are rolled into their parent.';
+      if (split && split.applied) {
+        const money2 = (label, vals, cls) => h('tr', { class: cls }, h('td', { class: 'label lvl-0' }, h('span', { class: 'toggle-space' }), label),
+          vals.map((v) => h('td', { class: 'al-right' }, moneyCell(v))));
+        tbody.append(pctRow('Share of provider collections', split.share_pct),
+          money2('Practice net shared by collections', split.allocated, 'r-strong'),
+          money2('Contribution after the practice share', split.net_after, 'r-grand'));
+      } else if (split) {
+        note = `${split.reason} ${note}`;
+      }
+      return { book: d.book, title: 'Provider Summary', range: rangeText(d.start, d.end), body: t.el, fold: t.fold, wide: d.columns.length > 4, note };
+    },
+  },
+
   'balance-sheet': {
     title: 'Balance Sheet',
     defaults: () => ({ preset: 'today', as_of: today() }),
@@ -310,16 +351,21 @@ const REPORTS = {
   'statement-package': {
     title: 'Statement Package',
     manual: true,
-    defaults: () => ({ month: presetRange('last_month').start.slice(0, 7), by_class: '' }),
+    defaults: () => ({ month: presetRange('last_month').start.slice(0, 7), by_class: '', by_provider: '', split: '' }),
     async controls(ctx, q) {
       const month = input({ type: 'month', value: q.month, style: 'width:170px' });
       const byClass = checkbox('Add profit and loss by class', q.by_class === '1');
-      return { els: [inline('Month', month), byClass], runLabel: 'Build PDF', runIcon: 'download', values: () => ({ month: month.value, by_class: byClass.box.checked ? '1' : '' }) };
+      const byProvider = checkbox('Add provider summary', q.by_provider === '1');
+      const split = checkbox('Share practice overhead by collections', q.split === '1');
+      const flag = (c) => (c.box.checked ? '1' : '');
+      return { els: [inline('Month', month), byClass, byProvider, split], runLabel: 'Build PDF', runIcon: 'download',
+        values: () => ({ month: month.value, by_class: flag(byClass), by_provider: flag(byProvider), split: flag(split) }) };
     },
     intro: () => emptyState('Statement package', 'Pick the month and press Build PDF. You get a cover, the balance sheet and the profit and loss for the month and the year to date.'),
     async run(ctx, q) {
       if (!q.month) throw new Error('Pick a month.');
-      const f = await api.bfile('/reports/statement-package.pdf', { month: q.month, by_class: q.by_class });
+      const f = await api.bfile('/reports/statement-package.pdf', { month: q.month, by_class: q.by_class, by_provider: q.by_provider,
+        split_overhead: q.split });
       downloadBlob(f.blob, f.filename);
       const info = f.info || {};
       const behind = info.not_reconciled_through_month_end || [];

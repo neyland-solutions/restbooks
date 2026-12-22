@@ -265,10 +265,13 @@ def add_account(conn, firm_id, book_id, actor_id, name: str, type: str, *, numbe
 @_tx
 def update_account(conn, firm_id, book_id, actor_id, account, *, via=None, **changes) -> None:
     """Rename, renumber, retag (tax_line, detail_type, description), deactivate or reactivate.
-    The type changes only while nothing has posted to the account."""
+    The type changes only while nothing has posted to the account. default_class (a class name or id, or None
+    to clear it) is the class a new line on the account takes when it is given none."""
     b = book(conn, firm_id, book_id)
     a = resolve_account(conn, b["id"], account)
-    bad = set(changes) - {"name", "number", "type", "detail_type", "tax_line", "description", "active"}
+    if "default_class" in changes:
+        changes["default_class_id"] = _resolve_named(conn, b["id"], "class", changes.pop("default_class") or None, "class")
+    bad = set(changes) - {"name", "number", "type", "detail_type", "tax_line", "description", "active", "default_class_id"}
     if bad:
         raise CommandError(f"These cannot be changed on an account: {', '.join(sorted(bad))}.")
     if "name" in changes and (not changes["name"] or ":" in changes["name"]):
@@ -353,7 +356,8 @@ def update_contact(conn, firm_id, book_id, actor_id, contact, *, via=None, **cha
 
 def _lines(conn, book_id, lines) -> list[dict]:
     """Check and resolve the lines of an entry. Each line has an account and either debit, credit
-    (dollar strings) or amount_cents (signed int, debit positive)."""
+    (dollar strings) or amount_cents (signed int, debit positive). A line given no class takes its account's
+    default class (imports too: a default only fills a blank)."""
     if not lines or len(lines) < 2:
         raise CommandError("An entry needs two lines or more.")
     out = []
@@ -376,9 +380,11 @@ def _lines(conn, book_id, lines) -> list[dict]:
         a = resolve_account(conn, book_id, ln["account"])
         if not a["active"]:
             raise CommandError(f"Line {n}: the account {a['name']!r} is inactive.")
+        class_id = _resolve_named(conn, book_id, "class", ln.get("class") or None, "class")
+        if class_id is None:
+            class_id = a.get("default_class_id")
         out.append({"line_no": n, "account_id": a["id"], "account": a["name"], "amount_cents": amt,
-                    "description": ln.get("description"),
-                    "class_id": _resolve_named(conn, book_id, "class", ln.get("class"), "class"),
+                    "description": ln.get("description"), "class_id": class_id,
                     "contact_id": _resolve_named(conn, book_id, "contact", ln.get("contact"), "contact")})
     total = sum(x["amount_cents"] for x in out)
     if total:
@@ -390,7 +396,8 @@ def _lines(conn, book_id, lines) -> list[dict]:
 @_tx
 def post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, *, kind="journal", memo=None, doc_number=None,
                contact=None, source=None, dry_run=False, via=None, _replaces=None) -> dict:
-    """Post one balanced entry. dry_run checks everything and returns what would post, writing nothing."""
+    """Post one balanced entry. dry_run checks everything and returns what would post, writing nothing.
+    A line with no class takes its account's default class."""
     b = book(conn, firm_id, book_id)
     d = _date(txn_date)
     if kind not in KINDS:
@@ -457,3 +464,109 @@ def replace_entry(conn, firm_id, book_id, actor_id, entry_id, txn_date, lines, *
     with conn.transaction():
         void_entry(conn, firm_id, book_id, actor_id, old["id"], reason, via=via)
         return post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, via=via, _replaces=old["id"], **fields)
+
+
+# ---- providers (classes) on posted lines
+
+def default_class_suggestions(conn, book_id) -> list[dict]:
+    """Income and expense accounts with no default class whose own name ends in one class's name: "AUTO - ADAMS",
+    "Provider Fees:BAKER", "Dues (CARR)". Only offered, never set: accept_default_classes sets them."""
+    import re
+    classes = audit.rows(conn, "select id, name from class where book_id = %s and active", (book_id,))
+    names = account_names(conn, book_id)
+    rows = audit.rows(conn, "select a.id, a.name from account a join account_type t on t.name = a.type "
+                            "where a.book_id = %s and a.active and t.statement = 'PL' and a.default_class_id is null", (book_id,))
+    out = []
+    for a in rows:
+        hits = [c for c in classes if re.search(rf"(^|[\s\-–(/,])\(?{re.escape(c['name'])}\)?\s*$", a["name"], re.I)]
+        if len(hits) == 1:
+            out.append({"account_id": a["id"], "account": names[a["id"]], "class_id": hits[0]["id"], "class": hits[0]["name"]})
+    out.sort(key=lambda r: r["account"].lower())
+    return out
+
+
+@_tx
+def accept_default_classes(conn, firm_id, book_id, actor_id, accounts=None, *, via=None) -> list[dict]:
+    """Set the default class of the accounts default_class_suggestions names: all of them, or only those in
+    accounts (ids or full names). Returns what was set."""
+    b = book(conn, firm_id, book_id)
+    found = default_class_suggestions(conn, b["id"])
+    if accounts is not None:
+        wanted = {str(x).strip().lower() for x in accounts}
+        found = [s for s in found if str(s["account_id"]) in wanted or s["account"].lower() in wanted]
+    if not found:
+        raise CommandError("No account is waiting for a suggested default class.")
+    for s in found:
+        update_account(conn, firm_id, b["id"], actor_id, s["account_id"], default_class=s["class_id"], via=via)
+    return found
+
+
+@_tx
+def reclassify_lines(conn, firm_id, book_id, actor_id, class_, *, account=None, start=None, end=None, current="none",
+                     line_ids=None, subaccounts=True, via=None) -> dict:
+    """Set the class (provider) on posted lines, in place. A class is a reporting tag: the line's account, amount
+    and everything else stay as they are, and each entry changed leaves an audit row with its lines' classes before.
+
+    Pick the lines by account (with its sub-accounts unless subaccounts is False) and an optional date range, or
+    by line_ids. current says which of them change: "none" (lines with no class, the default), "any", or a class
+    name. class_ None clears the class. Void entries and lines dated in a closed period are left out and counted.
+    Returns the lines changed per account, with their total."""
+    b = book(conn, firm_id, book_id)
+    if account is None and not line_ids:
+        raise CommandError("Say which lines: an account (and dates), or line ids.")
+    new_class = _resolve_named(conn, b["id"], "class", class_ or None, "class")
+    sql = ("select l.id, l.entry_id, l.line_no, l.account_id, l.amount_cents, l.class_id, e.txn_date, e.voided_at "
+           "from line l join entry e on e.id = l.entry_id where e.book_id = %s")
+    params = [b["id"]]
+    if account is not None:
+        a = resolve_account(conn, b["id"], account)
+        ids = [a["id"]]
+        if subaccounts:
+            ids = [r["id"] for r in audit.rows(conn,
+                   "with recursive t as (select id from account where id = %s union all "
+                   "select a.id from account a join t on a.parent_id = t.id) select id from t", (a["id"],))]
+        sql += " and l.account_id = any(%s)"
+        params.append(ids)
+    if line_ids:
+        wanted = [_uuid(x) for x in line_ids]
+        if None in wanted:
+            raise CommandError("A line id is not an id.")
+        sql += " and l.id = any(%s)"
+        params.append(wanted)
+    if start:
+        sql += " and e.txn_date >= %s"
+        params.append(_date(start, "start"))
+    if end:
+        sql += " and e.txn_date <= %s"
+        params.append(_date(end, "end"))
+    if current == "none":
+        sql += " and l.class_id is null"
+    elif current != "any":
+        sql += " and l.class_id = %s"
+        params.append(_resolve_named(conn, b["id"], "class", current, "class"))
+    found = audit.rows(conn, sql + " order by e.txn_date, l.entry_id, l.line_no for update of l", params)
+    closed = b["closed_through"]
+    void, shut, same, todo = [], [], [], []
+    for r in found:
+        (void if r["voided_at"] else shut if closed and r["txn_date"] <= closed
+         else same if r["class_id"] == new_class else todo).append(r)
+    names = account_names(conn, b["id"])
+    per = {}
+    for r in todo:
+        p = per.setdefault(r["account_id"], {"account": names[r["account_id"]], "lines": 0, "amount_cents": 0})
+        p["lines"] += 1
+        p["amount_cents"] += r["amount_cents"]
+    by_entry = {}
+    for r in todo:
+        by_entry.setdefault(r["entry_id"], []).append(r)
+    with conn.transaction():
+        for entry_id, rows in by_entry.items():
+            conn.execute("update line set class_id = %s where id = any(%s)", (new_class, [r["id"] for r in rows]))
+            audit.record(conn, firm_id, b["id"], actor_id, "reclassify", "entry", entry_id,
+                         before={"lines": {str(r["line_no"]): r["class_id"] for r in rows}},
+                         after={"class_id": new_class, "lines": [r["line_no"] for r in rows]}, via=via)
+    cls = audit.one(conn, "select name from class where id = %s", (new_class,)) if new_class else None
+    return {"class": cls["name"] if cls else None, "lines_changed": len(todo), "entries_changed": len(by_entry),
+            "by_account": sorted(per.values(), key=lambda p: p["account"].lower()),
+            "skipped_closed_period": len(shut), "skipped_void": len(void), "already_that_class": len(same),
+            "closed_through": closed}

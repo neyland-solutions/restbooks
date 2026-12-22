@@ -26,6 +26,13 @@ def profit_loss(c):
                                class_id=class_id)
 
 
+@get(routes, "/api/books/{book}/reports/provider-summary")
+def provider_summary(c):
+    """start, end; split_overhead shares what no provider carries by share of collections."""
+    return reports.provider_summary(c.conn, c.firm_id, c.book_id, c.need("start"), c.need("end"),
+                                    split_overhead=c.flag("split_overhead"))
+
+
 @get(routes, "/api/books/{book}/reports/balance-sheet")
 def balance_sheet(c):
     return reports.balance_sheet(c.conn, c.firm_id, c.book_id, c.text("as_of") or date.today())
@@ -44,10 +51,11 @@ def report_1099(c):
 
 @get(routes, "/api/books/{book}/reports/statement-package.pdf")
 def statement_package(c):
-    """The month's statement package (month=YYYY-MM, by_class) as a PDF download. Nothing is written to the ledger
+    """The month's statement package (month=YYYY-MM, by_class, by_provider, split_overhead) as a PDF download. Nothing is written to the ledger
     and no file is kept. X-Package-Info holds what package.build reports: pages, and what is not yet reconciled."""
     with tempfile.TemporaryDirectory() as folder:
-        info = package.build(c.conn, c.firm_id, c.book_id, c.need("month"), folder, by_class=c.flag("by_class"))
+        info = package.build(c.conn, c.firm_id, c.book_id, c.need("month"), folder, by_class=c.flag("by_class"),
+                             by_provider=c.flag("by_provider"), split_overhead=c.flag("split_overhead"))
         path = pathlib.Path(info.pop("path"))
         data = path.read_bytes()
     filename = path.name.encode("ascii", "replace").decode().replace('"', "")

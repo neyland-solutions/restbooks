@@ -7,10 +7,14 @@
 //
 // Calls: GET /accounts (find_accounts), POST /accounts (add_account), POST /accounts/<id> (update_account), and
 // GET /home for the bank's own balance of each bank and card account. Styles: reconcile.css (.coa-*).
+//
+// Classes (providers, locations): an account's default class is set in the Edit drawer; accounts named for a class
+// are offered in one list (GET/POST /accounts-default-classes); "Set class on past transactions" retags lines
+// already posted, in place (POST /reclassify-lines).
 
 import { api } from '/static/api.js';
 import { h, add, fill, table, button, input, select, checkbox, field, formDrawer, accountPicker, toast, load, link, href, moneyCell, debounce, route, setQuery, menu,
-  menuButton, icon, confirmDialog, plural } from '/static/ui.js';
+  menuButton, icon, confirmDialog, plural, dateInput, money } from '/static/ui.js';
 
 export const title = 'Chart of accounts';
 
@@ -123,8 +127,12 @@ function newAccount(types, accounts, onSaved, startType) {
   return d;
 }
 
-async function editAccount(id, types, accounts, onSaved) {
+const classOptions = (classes, current) => [['', 'None'], ...classes.filter((c) => c.active || c.name === current)
+  .map((c) => [c.name, c.parent ? `${c.parent}:${c.name}` : c.name])];
+
+async function editAccount(id, types, accounts, classes, onSaved) {
   const a = await api.bget(`/accounts/${encodeURIComponent(id)}`);
+  const defaultClass = select(classOptions(classes, a.default_class), a.default_class || '');
   const name = input({ value: a.name, maxlength: 120 });
   const number = input({ value: a.number || '', maxlength: 20, inputmode: 'numeric', class: 'input coa-number' });
   const type = select(typeOptions(types), a.type, { disabled: a.retained_earnings });
@@ -132,7 +140,8 @@ async function editAccount(id, types, accounts, onSaved) {
   const tax = input({ value: a.tax_line || '' });
   const description = input({ value: a.description || '', maxlength: 200 });
   const active = checkbox('Active', a.active);
-  const labels = { name: 'Name', number: 'Number', type: 'Type', detail_type: 'Detail type', tax_line: 'Tax line', description: 'Description', active: 'Active' };
+  const labels = { name: 'Name', number: 'Number', type: 'Type', detail_type: 'Detail type', tax_line: 'Tax line', description: 'Description', active: 'Active',
+    default_class: 'Default class' };
   type.addEventListener('change', detail.refill);
 
   formDrawer({
@@ -146,12 +155,14 @@ async function editAccount(id, types, accounts, onSaved) {
       a.parent ? field('Subaccount of', input({ value: a.parent, disabled: true }), { hint: 'The parent of an account cannot be changed here.' }) : null,
       field('Description', description),
       field('Tax line', tax),
+      classes.length ? field('Default class', defaultClass, { hint: 'New transactions on this account take this class (the provider, say) when they are given none. '
+        + 'Transactions already posted keep theirs: use "Set class on past transactions" for those.' }) : null,
       field('Status', active, { hint: 'An account needs a zero balance before it can be made inactive.' }),
     ],
     saveLabel: 'Save',
     collect() {
       const now = { name: name.value.trim(), number: number.value.trim(), type: type.value, detail_type: detail.box.value.trim(), tax_line: tax.value.trim(),
-        description: description.value.trim(), active: active.box.checked };
+        description: description.value.trim(), active: active.box.checked, ...(classes.length ? { default_class: defaultClass.value } : {}) };
       const changes = {};
       for (const [k, v] of Object.entries(now)) {
         if (v !== (k === 'active' ? a.active : (a[k] || ''))) changes[k] = v;
@@ -166,11 +177,76 @@ async function editAccount(id, types, accounts, onSaved) {
   });
 }
 
+// Set the class on lines already posted to an account (and its sub-accounts): a class is a reporting tag, so it
+// changes in place and each transaction changed is noted in the audit trail.
+function reclassifyAccount(a, classes, onSaved) {
+  const cls = select([['', 'Choose a class'], ...classOptions(classes, null).slice(1), ['-', 'No class (clear it)']], a.default_class || '');
+  const which = select([['none', 'Only lines with no class'], ['any', 'Every line, whatever its class']], 'none');
+  const start = dateInput('');
+  const end = dateInput('');
+  const subs = checkbox('Include sub-accounts', true);
+  const per = (r) => h('ul', { class: 'change-list' }, r.by_account.map((x) => h('li', null, h('strong', null, `${x.account}: `),
+    `${plural(x.lines, 'line')}, ${money(x.amount_cents)}`)));
+  const skipped = (r) => [r.skipped_closed_period ? `${plural(r.skipped_closed_period, 'line')} in the closed period (through ${r.closed_through}) left as they are.` : null,
+    r.skipped_void ? `${plural(r.skipped_void, 'line')} on void transactions left out.` : null].filter(Boolean).join(' ');
+  formDrawer({
+    title: 'Set class on past transactions',
+    subtitle: a.name,
+    body: [
+      field('Class', cls, { required: true }),
+      field('Which lines', which),
+      h('div', { class: 'coa-dates' }, field('From', start), field('To', end)),
+      h('p', { class: 'muted small' }, 'Leave the dates empty for every date. Only the class changes: accounts and amounts stay as they are.'),
+      subs,
+    ],
+    reviewLabel: 'Review',
+    saveLabel: 'Set class',
+    collect() {
+      if (!cls.value) throw new Error('Choose the class to set.');
+      if (start.value && end.value && end.value < start.value) throw new Error('The period ends before it starts.');
+      return { class: cls.value === '-' ? '' : cls.value, account: a.id, current: which.value, start: start.value, end: end.value, subaccounts: subs.box.checked };
+    },
+    submit: (p, dryRun) => api.bpost('/reclassify-lines', { ...p, dry_run: dryRun }),
+    preview: (res) => {
+      const r = res.would_return;
+      return r.lines_changed
+        ? h('div', null, `${plural(r.lines_changed, 'line')} on ${plural(r.entries_changed, 'transaction')} will be set to `,
+          h('strong', null, r.class || 'no class'), '.', per(r), skipped(r) ? h('p', { class: 'muted small' }, skipped(r)) : null)
+        : h('div', null, 'No line matches, so nothing would change.', skipped(r) ? h('p', { class: 'muted small' }, skipped(r)) : null);
+    },
+    onSaved: (res) => { toast(`${plural(res.result.lines_changed, 'line')} set to ${res.result.class || 'no class'}.`); onSaved(); },
+  });
+}
+
+// Accounts named for a class ("Auto - ADAMS"), offered as default classes: tick the ones to accept.
+function suggestedDefaults(list, onSaved) {
+  const boxes = list.map((s) => ({ s, box: checkbox(`${s.account} → ${s.class}`, true) }));
+  formDrawer({
+    title: 'Default classes from account names',
+    body: [
+      h('p', { class: 'muted small' }, 'These accounts are named for a class. Accept a default and new transactions on the account take that class when '
+        + 'they are given none. Nothing already posted changes.'),
+      ...boxes.map((b) => b.box),
+    ],
+    saveLabel: 'Accept',
+    collect() {
+      const accounts = boxes.filter((b) => b.box.box.checked).map((b) => String(b.s.account_id));
+      if (!accounts.length) throw new Error('Tick at least one account.');
+      return { accounts };
+    },
+    submit: (p, dryRun) => api.bpost('/accounts-default-classes', { ...p, dry_run: dryRun }),
+    preview: (res) => h('div', null, `${plural(res.would_return.length, 'account')} will get a default class.`),
+    onSaved: (res) => { toast(`${plural(res.result.length, 'account')} given a default class.`); onSaved(); },
+  });
+}
+
 export async function render(el, ctx) {
   const types = await api.accountTypes();
   const typeOf = Object.fromEntries(types.map((t) => [t.name, t]));
   const onSheet = (a) => (typeOf[a.type] || {}).statement === 'BS';
   let accounts = [];
+  let classes = [];
+  let suggested = [];
   let bankSaid = new Map();     // account id -> the bank's own balance, where the bank gave one
   let showInactive = false;
   const picked = new Set();
@@ -179,11 +255,12 @@ export async function render(el, ctx) {
   const typePick = select([['', 'All'], ...typeOptions(types)], ctx.query.type || '', { 'aria-label': 'Account type', class: 'input coa-type' });
   const count = h('span', { class: 'coa-count' });
   const batch = h('div');
+  const hint = h('div');
   const holder = h('div');
   const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all accounts' });
   const glHref = (a) => href('reports/general-ledger', { account: a.id });
   const fail = (e) => toast(e.message, { kind: 'error' });
-  const openEdit = (id) => editAccount(id, types, accounts, reload).catch(fail);
+  const openEdit = (id) => editAccount(id, types, accounts, classes, reload).catch(fail);
   const openNew = (type) => api.accounts().then((active) => newAccount(types, active, reload, type)).catch(fail);
 
   // Make accounts active or inactive: each is checked first (a dry run), then one question, then the saves.
@@ -218,6 +295,7 @@ export async function render(el, ctx) {
     menu(anchor, [
       { label: 'Edit', onClick: () => openEdit(a.id) },
       { label: a.active ? 'Make inactive' : 'Make active', disabled: a.retained_earnings, onClick: () => setActive([a], !a.active) },
+      classes.length ? { label: 'Set class on past transactions', onClick: () => reclassifyAccount(a, classes, reload) } : null,
       { label: 'Run report', href: glHref(a) },
       onSheet(a) ? { label: 'View register', href: href('register', { account: a.id }) } : null,
     ].filter(Boolean), { align: 'right' });
@@ -238,7 +316,8 @@ export async function render(el, ctx) {
         render: (a) => h('span', { class: a.flat ? '' : `coa-sub-${Math.min(a.depth, 4)}` }, a.number ? h('span', { class: 'acct-no' }, a.number) : null,
           h('span', { title: a.description || null }, a.flat ? a.name : a.leaf, a.active ? null : ' (inactive)')) },
       { key: 'type', label: 'Account type', sortable: false, width: '17%' },
-      { key: 'detail_type', label: 'Detail type', sortable: false, width: '19%' },
+      { key: 'detail_type', label: 'Detail type', sortable: false, width: '15%' },
+      { key: 'default_class', label: 'Default class', sortable: false, width: '11%', title: 'The class new transactions on the account take when given none.' },
       { key: 'books', label: 'Books balance', type: 'money', sortable: false, width: '12%', value: (a) => (onSheet(a) ? a.balance_cents * typeOf[a.type].normal_sign : null),
         title: 'In the books as of today. Income and expense accounts have no balance: run their report.' },
       { key: 'bank', label: 'Bank balance', type: 'money', sortable: false, width: '12%', value: (a) => (bankSaid.has(a.id) ? bankSaid.get(a.id) : null),
@@ -281,10 +360,16 @@ export async function render(el, ctx) {
   function reload() {
     api.changed('accounts');
     return load(holder, async () => {
-      const [rows, home] = await Promise.all([api.bget('/accounts', { include_inactive: showInactive }), api.bget('/home').catch(() => null)]);
-      return { rows, home };
-    }, ({ rows, home }) => {
+      const [rows, home, cls, sug] = await Promise.all([api.bget('/accounts', { include_inactive: showInactive }), api.bget('/home').catch(() => null),
+        api.bget('/classes'), api.bget('/accounts-default-classes')]);
+      return { rows, home, cls, sug };
+    }, ({ rows, home, cls, sug }) => {
       accounts = rows;
+      classes = cls;
+      suggested = sug;
+      fill(hint, suggested.length ? h('div', { class: 'coa-batch', role: 'status' },
+        `${plural(suggested.length, 'account is', 'accounts are')} named for a class and could take it as their default class.`,
+        button('Review', { small: true, onClick: () => suggestedDefaults(suggested, reload) })) : null);
       bankSaid = new Map(((home && home.money_accounts) || []).filter((m) => m.bank_balance_cents !== null && m.bank_balance_cents !== undefined)
         .map((m) => [m.id, m.bank_balance_cents]));
       for (const id of [...picked]) if (!rows.some((a) => a.id === id)) picked.delete(id);
@@ -323,6 +408,7 @@ export async function render(el, ctx) {
         h('a', { class: 'btn btn-default rc-out', href: href('reports/trial-balance') }, 'Run report'),
         h('div', { class: 'coa-split' }, button('New account', { kind: 'primary', onClick: () => openNew() }), newMore))),
     h('div', { class: 'list-filters coa-filters' }, h('div', { class: 'searchbox' }, search, icon('search', 16)), typePick, h('span', { class: 'grow' }), count),
+    hint,
     batch,
     h('div', { class: 'coa-list' }, holder));
 

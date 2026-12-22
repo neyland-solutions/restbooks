@@ -11,7 +11,8 @@ A firm's own notes (where its copy stands, its hosting, its people) do not belon
 - Money is integer cents. A line is signed: positive debit, negative credit.
 - Every entry balances and has two lines or more. The database checks it at commit.
 - Lines are never updated or deleted. An entry is corrected by voiding it and posting a new one
-  (`replace_entry`). Entries are never deleted.
+  (`replace_entry`). Entries are never deleted. One exception: a line's class (a reporting tag) may change in
+  place through `reclassify_lines`, with an audit row, outside the closed period and never on a void entry.
 - Nothing dated on or before a book's `closed_through` is posted or voided. Reopening needs a reason.
 - No closing entries: P&L accounts start each fiscal year at zero and prior years show in Retained
   Earnings, computed in the reports.

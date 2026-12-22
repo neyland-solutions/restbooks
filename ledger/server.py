@@ -38,7 +38,9 @@ mcp = MCPServer("restbooks", instructions=(
     "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
     "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF). Writes: post_entry, "
     "post_transaction, void_entry, replace_entry, add_account, update_account, add_class, "
-    "add_contact, update_contact, close_books. Always run a write with dry_run first and show the person what it will post. "
+    "add_contact, update_contact, close_books. Providers (classes): provider_summary reports them; an account's default class "
+    "(update_account, default_class_suggestions, accept_default_classes) tags new lines; reclassify_lines retags posted lines in "
+    "place. Always run a write with dry_run first and show the person what it will post. "
     "post_transaction takes an expense, check, deposit, transfer, credit card credit or credit card payment as its form does (paid from, payee, category lines) and "
     "works out the debits and credits; post_entry is for everything else. "
     "Lines take dollar strings in debit or credit; results give integer cents. Entries are never edited in place: "
@@ -289,9 +291,11 @@ def trial_balance(book: str, as_of: str) -> dict:
 
 @mcp.tool()
 @refusing
-def statement_package(book: str, month: str, by_class: bool = False, out_dir: str = "") -> dict:
+def statement_package(book: str, month: str, by_class: bool = False, by_provider: bool = False, split_overhead: bool = False,
+                      out_dir: str = "") -> dict:
     """Build the client's monthly statement package PDF (cover, balance sheet, P&L for the month and year to date;
-    by_class adds the year to date by class). month is YYYY-MM. Writes a file only, never the ledger: to out_dir, or
+    by_class adds the year to date by class; by_provider adds the provider summary for the month and the year to date,
+    split_overhead sharing the practice's net there). month is YYYY-MM. Writes a file only, never the ledger: to out_dir, or
     LEDGER_OUTPUT_DIR, or ~/restbooks-out/<book>. Refuses if the balance sheet does not balance or disagrees with the
     P&L. Also says what is not yet reconciled through the month end and what is still in the bank inbox: tell the
     person before they send it."""
@@ -299,7 +303,8 @@ def statement_package(book: str, month: str, by_class: bool = False, out_dir: st
     firm_id, _ = _who()
     b = queries.find_book(_conn(), firm_id, book)
     where = out_dir or os.environ.get("LEDGER_OUTPUT_DIR") or str(db.home_folder("restbooks-out", "qb-clone-out") / b["name"])
-    return package.build(_conn(), firm_id, b["id"], month, where, by_class=by_class)
+    return package.build(_conn(), firm_id, b["id"], month, where, by_class=by_class, by_provider=by_provider,
+                         split_overhead=split_overhead)
 
 
 @mcp.tool()
@@ -425,11 +430,18 @@ def add_account(book: str, name: str, type: str, number: str = "", parent: str =
 @mcp.tool()
 @refusing
 def update_account(book: str, account: str, name: str = "", number: str = "", tax_line: str = "", detail_type: str = "",
-                   description: str = "", active: bool | None = None, type: str = "", dry_run: bool = True) -> dict:
+                   description: str = "", active: bool | None = None, type: str = "", default_class: str = "",
+                   clear_default_class: bool = False, dry_run: bool = True) -> dict:
     """Rename, renumber, set the tax line or detail type, deactivate (needs a zero balance) or reactivate an account.
-    The type changes only while nothing has posted to it."""
+    The type changes only while nothing has posted to it. default_class (a class, e.g. a provider) is what new lines
+    on the account take when they are given no class; clear_default_class removes it. It does not touch posted
+    lines: reclassify_lines does that."""
     changes = {k: v for k, v in (("name", name), ("number", number), ("tax_line", tax_line), ("detail_type", detail_type),
-                                 ("description", description), ("type", type)) if v}
+                                 ("description", description), ("type", type), ("default_class", default_class)) if v}
+    if clear_default_class:
+        if default_class:
+            raise CommandError("Give default_class or clear_default_class, not both.")
+        changes["default_class"] = None
     if active is not None:
         changes["active"] = active
     if not changes:
@@ -463,6 +475,46 @@ def set_staff_signin(name: str, email: str = "", active: bool | None = None, res
         out = run()
         raise psycopg.Rollback(tx)
     return {"dry_run": True, "saved": False, "would_return": out}
+
+
+@mcp.tool()
+@refusing
+def default_class_suggestions(book: str) -> list[dict]:
+    """Income and expense accounts whose name ends in a class's name ("AUTO EXPENSE - ADAMS", "Provider Fees:BAKER")
+    and that have no default class yet. Show them to the person; accept_default_classes sets the ones they agree to."""
+    firm_id, _ = _who()
+    return cmd.default_class_suggestions(_conn(), queries.find_book(_conn(), firm_id, book)["id"])
+
+
+@mcp.tool()
+@refusing
+def accept_default_classes(book: str, accounts: list[str] | None = None, dry_run: bool = True) -> dict:
+    """Set the default class default_class_suggestions offers: on every suggested account, or only on accounts (ids or
+    full names). New lines on those accounts then take that class when given none. Posted lines do not change."""
+    return _write(cmd.accept_default_classes, dry_run, _book(book), accounts)
+
+
+@mcp.tool()
+@refusing
+def reclassify_lines(book: str, class_name: str, account: str = "", start: str = "", end: str = "", current: str = "none",
+                     line_ids: list[str] | None = None, subaccounts: bool = True, dry_run: bool = True) -> dict:
+    """Set the class (provider) on lines already posted, in place: a class is a reporting tag, so the account,
+    amount and everything else on the line stay, and each entry changed gets an audit row. Pick lines by account
+    (with its sub-accounts unless subaccounts is false) and optional start/end dates, or by line_ids (get_entry
+    shows them). current: "none" changes only lines with no class (the default), "any" changes every picked line,
+    or a class name changes only lines with that class. class_name "" clears the class. Void entries and lines in a
+    closed period are left out and counted. Always dry_run first and show the person the lines and totals per account."""
+    return _write(cmd.reclassify_lines, dry_run, _book(book), class_name or None, account=account or None, start=start or None,
+                  end=end or None, current=current or "none", line_ids=line_ids or None, subaccounts=subaccounts)
+
+
+@mcp.tool()
+@refusing
+def provider_summary(book: str, start: str, end: str, split_overhead: bool = False) -> dict:
+    """Per provider (class): collections, expenses and contribution for a period, rows by top-level account, plus a
+    Practice column for what no provider carries (shared overhead) and a Total. Amounts positive as a reader expects.
+    split_overhead also shares the Practice column's net among providers by share of collections, as its own block."""
+    return reports.provider_summary(_conn(), _who()[0], _book(book), start, end, split_overhead=split_overhead)
 
 
 @mcp.tool()

@@ -10,6 +10,9 @@ export const REPORT_LIST = [
     { key: 'balance-sheet', title: 'Balance sheet', text: 'Assets, liabilities and equity as of a date.' },
     { key: 'trial-balance', title: 'Trial balance', text: 'Debit and credit balance of every account as of a date.' },
   ] },
+  { group: 'Providers', items: [
+    { key: 'provider-summary', title: 'Provider summary', text: 'Collections, expenses and contribution per provider (class), with shared overhead in its own column.' },
+  ] },
   { group: 'Detail', items: [
     { key: 'general-ledger', title: 'General ledger', text: 'Every posted line in a period by account, with opening, running and closing balances.' },
   ] },

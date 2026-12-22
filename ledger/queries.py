@@ -48,8 +48,9 @@ def find_accounts(conn, firm_id, book_id, text="", type=None, include_inactive=F
     names = account_names(conn, b["id"])
     bal = reports.balances(conn, b["id"], _date(as_of) if as_of else date.today())
     rows = audit.rows(conn,
-        "select a.id, a.number, a.type, a.detail_type, a.tax_line, a.active, a.retained_earnings, t.sort "
-        "from account a join account_type t on t.name = a.type where a.book_id = %s", (b["id"],))
+        "select a.id, a.number, a.type, a.detail_type, a.tax_line, a.active, a.retained_earnings, k.name as default_class, t.sort "
+        "from account a join account_type t on t.name = a.type left join class k on k.id = a.default_class_id "
+        "where a.book_id = %s", (b["id"],))
     out = []
     for r in rows:
         r["name"] = names[r["id"]]

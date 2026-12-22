@@ -115,6 +115,49 @@ class _Doc(FPDF):
         self.set_x(x0)
 
 
+def _tree(rows):
+    """Rows named "Parent:Child" as a tree, in order of first appearance: [(name, cents or None, children)]."""
+    root: dict = {}
+    for r in rows:
+        node = root
+        parts = r["account"].split(":")
+        for i, part in enumerate(parts):
+            entry = node.setdefault(part, {"cents": None, "children": {}})
+            if i == len(parts) - 1:
+                entry["cents"] = r["cents"]
+            node = entry["children"]
+
+    def walk(level):
+        return [(name, e["cents"], walk(e["children"])) for name, e in level.items()]
+    return walk(root)
+
+
+def _tree_total(node, n):
+    _, cents, children = node
+    total = list(cents) if cents is not None else [0] * n
+    for child in children:
+        total = [a + b for a, b in zip(total, _tree_total(child, n))]
+    return total
+
+
+def _account_rows(doc, rows, indent, n):
+    """Accounts as QuickBooks lays them out: a parent is a heading, its sub-accounts sit under it by their own
+    names, and a "Total <parent>" line closes it. A parent's own amount shows as "<parent> - Other"."""
+    def draw(node, level):
+        name, cents, children = node
+        if not children:
+            doc.row(name, cents, indent=level)
+            return
+        doc.row(name, [None] * n, indent=level)
+        if cents is not None and any(cents):
+            doc.row(f"{name} - Other", cents, indent=level + 1)
+        for child in children:
+            draw(child, level + 1)
+        doc.row(f"Total {name}", _tree_total(node, n), indent=level, rule="single")
+    for node in _tree(rows):
+        draw(node, indent)
+
+
 def _pl_pages(doc, pl, title_lines, heads):
     doc.title_lines, doc.col_heads = title_lines, heads
     doc.add_page(orientation="L" if len(heads) > 4 else "P")
@@ -132,11 +175,45 @@ def _pl_pages(doc, pl, title_lines, heads):
         if not rows:
             continue
         doc.row(heading, [None] * len(heads), bold=True)
-        for r in rows:
-            doc.row(r["account"], r["cents"], indent=1)
+        _account_rows(doc, rows, 1, len(heads))
         doc.row(f"Total {heading}", t[key], bold=True, rule="single")
         doc.ln(2)
 
+
+
+def _provider_page(doc, ps, title_lines):
+    """The provider summary: collections, expenses and contribution per provider, the Practice column for what no
+    provider carries, and the overhead share when it was asked for."""
+    heads = ps["columns"]
+    n = len(heads)
+    doc.title_lines, doc.col_heads = title_lines, heads
+    doc.add_page(orientation="L" if n > 4 else "P")
+    t = ps["totals"]
+    for key, label, total in (("income", "Collections", "Collections"), ("expenses", "Expenses", "Expenses")):
+        doc.row(label, [None] * n, bold=True)
+        for r in ps[key]:
+            doc.row(r["account"], r["cents"], indent=1)
+        doc.row(f"Total {label}", t[total], bold=True, rule="single")
+        doc.ln(2)
+    doc.row("Contribution", t["Contribution"], bold=True, rule="double", dollar=True)
+    w = doc._amount_w(n)
+    doc.set_font("Helvetica", "I", 7 if n > 3 else 8)
+    doc.cell(doc.epw - w * n, 4, "Share of collections kept")
+    for v in ps["contribution_pct"]:
+        doc.cell(w, 4, "" if v is None else f"{v:.1f}%", align="R")
+    doc.ln(6)
+    split = ps.get("overhead_split")
+    if split and split.get("applied"):
+        doc.row("Practice net shared by share of collections", split["allocated"], bold=True, rule="single")
+        doc.row("Contribution after the practice share", split["net_after"], bold=True, rule="double", dollar=True)
+    elif split:
+        doc.set_font("Helvetica", "I", 8)
+        doc.cell(0, 5, _txt(split["reason"]), new_x="LMARGIN", new_y="NEXT")
+    if "Practice" in heads:
+        doc.ln(3)
+        doc.set_font("Helvetica", "I", 8)
+        doc.multi_cell(0, 4, _txt("Practice: income and expenses not tagged to a provider (shared overhead)."),
+                       new_x="LMARGIN", new_y="NEXT")
 
 def _bs_page(doc, bs, title_lines):
     doc.title_lines, doc.col_heads = title_lines, None
@@ -147,8 +224,7 @@ def _bs_page(doc, bs, title_lines):
         rows = [r for r in s["Asset"] if r["type"] == typ]
         if rows:
             doc.row(typ if typ != "Bank" else "Cash and Bank", [None], bold=True, indent=1)
-            for r in rows:
-                doc.row(r["account"], [r["cents"]], indent=2)
+            _account_rows(doc, [{"account": r["account"], "cents": [r["cents"]]} for r in rows], 2, 1)
             doc.row(f"Total {typ if typ != 'Bank' else 'Cash and Bank'}", [sum(r["cents"] for r in rows)], indent=1, rule="single")
     doc.row("TOTAL ASSETS", [bs["total_assets_cents"]], bold=True, rule="double", dollar=True)
     doc.ln(4)
@@ -157,14 +233,12 @@ def _bs_page(doc, bs, title_lines):
         rows = [r for r in s["Liability"] if r["type"] == typ]
         if rows:
             doc.row(typ, [None], bold=True, indent=1)
-            for r in rows:
-                doc.row(r["account"], [r["cents"]], indent=2)
+            _account_rows(doc, [{"account": r["account"], "cents": [r["cents"]]} for r in rows], 2, 1)
             doc.row(f"Total {typ}", [sum(r["cents"] for r in rows)], indent=1, rule="single")
     doc.row("Total Liabilities", [bs["total_liabilities_cents"]], bold=True, rule="single")
     doc.ln(2)
     doc.row("Equity", [None], bold=True, indent=1)
-    for r in s["Equity"]:
-        doc.row(r["account"], [r["cents"]], indent=2)
+    _account_rows(doc, [{"account": r["account"], "cents": [r["cents"]]} for r in s["Equity"]], 2, 1)
     doc.row("Net Income", [bs["net_income_cents"]], indent=2)
     doc.row("Total Equity", [bs["total_equity_cents"]], bold=True, indent=1, rule="single")
     doc.row("TOTAL LIABILITIES AND EQUITY", [bs["total_liabilities_cents"] + bs["total_equity_cents"]], bold=True,
@@ -185,9 +259,12 @@ def readiness(conn, book_id, end: date) -> dict:
     return {"not_reconciled_through_month_end": behind, "bank_lines_in_inbox": inbox, "ready": not behind and not inbox}
 
 
-def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False, legend: str = LEGEND) -> dict:
+def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False, by_provider: bool = False,
+          split_overhead: bool = False, legend: str = LEGEND) -> dict:
     """Write the month's statement package to out_dir as <book> <yyyy-mm> statements.pdf. Refuses if the balance
-    sheet does not balance or does not agree with the P&L; reports, without refusing, what is not yet reconciled."""
+    sheet does not balance or does not agree with the P&L; reports, without refusing, what is not yet reconciled.
+    by_class adds the P&L by class for the year to date; by_provider adds the provider summary for the month and for
+    the year to date (split_overhead shares the practice's net among the providers there)."""
     b = _book(conn, firm_id, book_id)
     start, end = _month(month)
     ystart = reports.fy_start(b["fiscal_year_start_month"], end)
@@ -235,6 +312,12 @@ def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False
                   "totals": cls["totals"]}
             _pl_pages(doc, cp, ["Profit and Loss by Class", f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}"], cls["columns"])
             pages.append("Profit and Loss by Class")
+    if by_provider:
+        for s_, label in ((start, f"For the month ended {mname}"), (ystart, f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}")):
+            ps = reports.provider_summary(conn, firm_id, b["id"], s_, end, split_overhead=split_overhead)
+            if ps["providers"]:
+                _provider_page(doc, ps, ["Provider Summary", label])
+                pages.append(f"Provider Summary ({'month' if s_ == start else 'year to date'})")
     out = pathlib.Path(out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     safe = "".join(ch for ch in b["name"] if ch.isalnum() or ch in " -_").strip() or "book"
