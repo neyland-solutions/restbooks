@@ -161,6 +161,17 @@ def audit_log(conn, firm_id, book_id, limit=50) -> list[dict]:
         (b["id"], min(int(limit), 500)))
 
 
+# ---- the firm's logo
+
+def firm_logo(conn, firm_id, with_data: bool = False) -> dict | None:
+    """The firm's logo: {content_type, size, updated_at, updated_by} (and data, the image's bytes, with with_data),
+    or None when the firm has none."""
+    return audit.one(conn,
+        "select l.content_type, octet_length(l.data) as size, l.updated_at, a.name as updated_by"
+        + (", l.data" if with_data else "") +
+        " from firm_logo l join actor a on a.id = l.updated_by where l.firm_id = %s", (firm_id,))
+
+
 # ---- the firm's client list and one client's home page
 
 MONEY_TYPES = ("Bank", "Credit Card")

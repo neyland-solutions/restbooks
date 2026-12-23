@@ -27,7 +27,7 @@ import psycopg.conninfo
 
 SCHEMA = "gl"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCHEMA_EXPECTED = "009_providers.sql"   # the newest file in schema/ (tests/test_deploy.py keeps the two in step)
+SCHEMA_EXPECTED = "010_firm_logo.sql"   # the newest file in schema/ (tests/test_deploy.py keeps the two in step)
 POOL_TIMEOUT = 30        # seconds a request waits for a free connection before it fails
 CHECK_IDLE_SECONDS = 30  # a pooled connection unused for longer than this is pinged before it is handed out
 CONNECT_TIMEOUT = 15     # seconds one attempt to connect may take; the pool tries again until POOL_TIMEOUT is up

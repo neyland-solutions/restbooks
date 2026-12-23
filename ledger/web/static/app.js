@@ -28,6 +28,7 @@ export const PRODUCT = 'RestBooks';
 const ROUTES = [
   { path: 'firm', page: 'firm.js', nav: 'firm', level: 'firm' },
   { path: 'clients', page: 'clients.js', nav: 'clients', level: 'firm' },
+  { path: 'firm-settings', page: 'firmsettings.js', nav: 'firm-settings', level: 'firm' },
   { path: 'home', page: 'home.js', nav: 'home' },
   { path: 'overview', page: 'dashboard.js', nav: 'overview' },
   { path: 'dashboard', page: 'dashboard.js', nav: 'overview' },       // the old address of the client overview
@@ -104,6 +105,7 @@ let lastPath = null;
 let level = 'firm';     // 'firm' or 'client': what the route on show is about
 let topKey = null;      // what the top bar was last drawn for
 let panelShut = false;
+let lastFound = null;   // the route the rail was last drawn for (setLogo redraws it)
 
 // ---------------------------------------------------------------- clients: the open one, the recently viewed
 
@@ -147,14 +149,29 @@ export function openCreate() {
   createPop = popover(btn, content, { class: 'flyout', place: 'right', role: 'menu', label: 'Create', onClose: () => { createPop = null; } });
 }
 
+// The corner mark: the firm's logo (Firm settings), or the firm's first letter when it has none.
+function mark() {
+  const s = api.session();
+  const firm = (s.firm || '').trim();
+  return h('a', { class: `mark${s.logo ? ' mark-logo' : ''}`, href: href('firm'), title: firm || PRODUCT, 'aria-label': `${firm || PRODUCT}, firm home` },
+    s.logo ? h('img', { src: `/api/firm/logo?v=${s.logo}`, alt: '' }) : (firm.charAt(0) || 'R').toUpperCase());
+}
+
+// Firm settings calls this after the logo is set (version: when it changed) or removed (null).
+export function setLogo(version) {
+  api.session().logo = version;
+  drawRail(lastFound);
+}
+
 function drawRail(found) {
+  lastFound = found;
   const nav = found ? found.nav : null;
   const item = (label, ic, to, on) => h('a', { class: `rail-item${on ? ' active' : ''}`, href: to, 'aria-current': on ? 'page' : null },
     h('span', { class: 'ri' }, icon(ic, 22)), label);
   const create = h('button', { class: 'rail-item rail-create', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onClick: openCreate },
     h('span', { class: 'ri' }, icon('create', 24)), 'Create');
   const accounting = PANEL_ACCOUNTING.some(([key]) => key === nav);
-  fill(railEl, h('a', { class: 'mark', href: href('firm'), title: PRODUCT, 'aria-label': `${PRODUCT}, firm home` }, 'L'), create,
+  fill(railEl, mark(), create,
     level === 'client'
       ? [item('Home', 'home', href('home'), nav === 'home'), item('Reports', 'reports', href('reports'), nav === 'reports'),
         h('div', { class: 'rail-head' }, 'PINNED'), item('Accounting', 'accounting', href('banking'), accounting)]
@@ -340,6 +357,7 @@ function drawTopbar() {
     if (avatar.getAttribute('aria-expanded') === 'true') return;
     menu(avatar, [{ heading: `Signed in as ${s.staff}` }, { heading: s.firm },
       ...(api.book() ? [{ label: 'Settings', icon: 'gear', href: href('settings') }] : []),
+      { label: 'Firm settings', icon: 'gear', href: href('firm-settings') },
       ...(s.hosted ? ['divider', { label: 'Sign out', onClick: () => api.signOut() }] : [])], { align: 'right' });
   });
   fill(topbar,
