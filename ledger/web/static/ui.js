@@ -58,7 +58,8 @@
 //     The two-step save every write uses: Review runs collect() -> submit(payload, true) (the dry run) and shows
 //     preview(result, payload); Save then runs submit(payload, false) and calls onSaved(result, payload).
 //     collect may throw an Error to stop with a message. Enter in a field presses the main button; any edit after a
-//     review goes back to Review.
+//     review goes back to Review. oneStep: true skips the review: the main button (saveLabel) saves at once. For
+//     simple, easily undone adds only; the API's dry run stays for agents.
 //   confirmDialog({title, message, confirmLabel, cancelLabel, danger}) -> Promise<boolean>
 //   askText({title, message, label, placeholder, value, required, confirmLabel, danger}) -> Promise<string | null>
 //   closeOverlays()                                closes every open drawer and dialog. The router calls it when the page changes.
@@ -761,7 +762,8 @@ export function drawer({ title, subtitle, body, footer, width = 480, onClose } =
 }
 
 export function formDrawer({ title, subtitle, body, width, collect, submit, preview, reviewLabel = 'Review', saveLabel = 'Save',
-  onSaved } = {}) {
+  onSaved, oneStep = false } = {}) {
+  if (oneStep) reviewLabel = saveLabel;   // one click saves: no dry run shown first
   let reviewed = null;   // the payload that passed its dry run
   let busy = false;
   const note = h('div', { class: 'form-note', role: 'alert' });
@@ -793,7 +795,12 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
     busy = true;
     main.disabled = true;
     try {
-      if (!reviewed) {
+      if (oneStep) {
+        const payload = await collect();
+        const result = await submit(payload, false);
+        d.close();
+        if (onSaved) onSaved(result, payload);
+      } else if (!reviewed) {
         const payload = await collect();
         const result = await submit(payload, true);
         reviewed = payload;

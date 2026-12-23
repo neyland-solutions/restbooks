@@ -33,11 +33,14 @@ function addUser(hosted, onSaved) {
       if (!email.value.trim()) throw new Error('Enter the email they sign in with.');
       return { name: name.value.trim(), email: email.value.trim() };
     },
+    oneStep: true,
     submit: post,
-    preview: (r, p) => (hosted
-      ? `${p.name} will be able to sign in at this site as ${p.email.toLowerCase()}. Nothing is emailed: send them the address of this site.`
-      : `${p.name} will be able to sign in to the hosted site as ${p.email.toLowerCase()}.`),
-    onSaved: (r, p) => { toast(`${p.name} added.`); onSaved(); },
+    onSaved: (r, p) => {
+      toast(hosted
+        ? `${p.name} added. They sign in at this site as ${p.email.toLowerCase()}. Nothing is emailed: send them the address.`
+        : `${p.name} added. They sign in to the hosted site as ${p.email.toLowerCase()}.`, { ms: 8000 });
+      onSaved();
+    },
   });
 }
 
