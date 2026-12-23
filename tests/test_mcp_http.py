@@ -14,6 +14,7 @@ from test_signin import SITE, audit_rows, settings, sign_in, site  # noqa: F401 
 
 ACCEPT = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
 VERSION = "2025-06-18"
+CHALLENGE = f'Bearer resource_metadata="{SITE}/.well-known/oauth-protected-resource/mcp"'
 INITIALIZE = {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "made-up-client", "version": "1"}}
 
 
@@ -80,10 +81,10 @@ def test_no_token_a_bad_token_and_a_revoked_token_get_401_and_nothing_else(conn,
     for headers in no_query:
         for send in (door.post, door.get, door.delete):
             r = send(auth.MCP_PATH, headers={**ACCEPT, **headers})
-            assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer" and r.content == b"", headers
+            assert r.status_code == 401 and r.headers["www-authenticate"] == CHALLENGE and r.content == b"", headers
     assert db.activity() == before              # none of those asked the database anything
     unknown = door.post(auth.MCP_PATH, headers=bearer(agents.TOKEN_PREFIX + "y" * 43), json={})
-    assert unknown.status_code == 401 and unknown.headers["www-authenticate"] == "Bearer" and unknown.content == b""
+    assert unknown.status_code == 401 and unknown.headers["www-authenticate"] == CHALLENGE and unknown.content == b""
 
     # A staff member's session is not a way in: the door never reads the cookie or the page's write token.
     ok = sign_in(site, "a")
@@ -96,7 +97,7 @@ def test_no_token_a_bad_token_and_a_revoked_token_get_401_and_nothing_else(conn,
     assert call(door, good, "whoami")[1]["agent"] == "bot-Avocet"
     agents.revoke(conn, a["firm"], a["agent"])
     gone = rpc(door, good, "tools/call", {"name": "whoami", "arguments": {}})
-    assert gone.status_code == 401 and gone.content == b"" and gone.headers["www-authenticate"] == "Bearer"
+    assert gone.status_code == 401 and gone.content == b"" and gone.headers["www-authenticate"] == CHALLENGE
     assert rpc(door, good, "tools/list").status_code == 401 and rpc(door, good, "initialize", INITIALIZE).status_code == 401
     assert call(door, site["b"]["agent_token"], "whoami")[1]["agent"] == "bot-Bittern"       # the other firm's agent is untouched
     assert [r["after"]["name"] for r in audit_rows(conn, a["firm"], "agent.created")] == ["bot-Avocet"]

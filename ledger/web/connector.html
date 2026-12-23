@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{title}} · RestBooks</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/signin.css">
+</head>
+<!-- The consent page of a connector (ledger/web/oauth_http.py): an app such as Claude asks to use RestBooks as
+     the signed-in person. Allow and Deny are run by static/connector.js, which posts the answer to /oauth/allow
+     with the session's write token and then sends the browser back to the app. Filled in by oauth_http.py. -->
+<body class="signin">
+<main>
+  <div class="signin-brand"><span class="signin-mark">R</span>RestBooks</div>
+  <h1>{{title}}</h1>
+  <p class="signin-said"{{message_hidden}}>{{message}}</p>
+  <div id="connector"{{ask_hidden}} data-request="{{request}}" data-token="{{token}}">
+    <p><strong>{{client}}</strong> wants to use RestBooks as you.</p>
+    <p class="signin-said">Signed in as <strong>{{staff}}</strong> ({{firm}}).</p>
+    <p class="signin-said">It will be able to read every book of your firm and make the changes you can make, recorded in the
+      audit log under your name. You can turn it off at any time by asking an administrator, and it stops if your sign-in is turned off.</p>
+    <p class="signin-said">After you answer you go back to <strong>{{returns_to}}</strong>.</p>
+    <button class="btn btn-primary" id="connector-allow" type="button">Allow</button>
+    <button class="btn" id="connector-deny" type="button">Deny</button>
+    <p id="connector-status" role="status" aria-live="polite" hidden></p>
+    <noscript><p>Answering needs JavaScript turned on in this browser.</p></noscript>
+  </div>
+  <script src="/static/connector.js" defer></script>
+</main>
+</body>
+</html>

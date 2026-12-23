@@ -5,8 +5,10 @@ The tools are the ones in ledger/server.py; this module is only the door. It exi
 
 Every request stands alone:
 
-- It must carry `Authorization: Bearer <agent token>` (python -m ledger agent create). The token is looked
-  up in the database on every request, so revoking an agent stops it at once. There is no tokenless mode
+- It must carry `Authorization: Bearer <token>`: an agent's token (python -m ledger agent create), or a
+  connector's access token, which acts as the staff member who allowed it (ledger/oauth.py). The token is
+  looked up in the database on every request, so revoking an agent or a connector, or turning the person
+  off, stops it at once. A 401 says where a connector finds out how to sign in (WWW-Authenticate). There is no tokenless mode
   here, and a staff session cookie is never read: a browser signed in to the screens cannot drive this.
 - Who is calling goes into a context variable for that request only (server._caller): the token's firm
   and its agent actor. Two agents of two firms can be served by the same process at the same moment and
@@ -28,8 +30,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 
-from .. import agents, db, server, signin
-from . import auth
+from .. import agents, db, oauth, server, signin
+from . import auth, oauth_http
 
 # The transport says "started" and "shutting down" once per request here; that is not news.
 for _name in ("mcp.server.streamable_http_manager", "mcp.server.streamable_http"):
@@ -47,9 +49,10 @@ def _plain(status: int, text: str, headers=None) -> Response:
     return Response(json.dumps({"error": text}), status, {"Cache-Control": "no-store", **(headers or {})}, "application/json")
 
 
-def _unauthorized() -> Response:
-    """The same answer for no token, a malformed one, an unknown one and a revoked one."""
-    return Response(status_code=401, headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
+def _unauthorized(settings: auth.Settings) -> Response:
+    """The same answer for no token, a malformed one, an unknown one and a revoked one. It names the protected
+    resource metadata, which is how a connector learns to sign in (MCP authorization, RFC 9728)."""
+    return Response(status_code=401, headers={"WWW-Authenticate": oauth_http.challenge(settings), "Cache-Control": "no-store"})
 
 
 def _origin_ok(request: Request, settings: auth.Settings) -> bool:
@@ -62,21 +65,32 @@ def _origin_ok(request: Request, settings: auth.Settings) -> bool:
 def _token(request: Request) -> str:
     scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
     token = token.strip()
-    if scheme.lower() != "bearer" or not token.startswith(agents.TOKEN_PREFIX) or len(token) > MAX_TOKEN_CHARS or not token.isascii():
+    if scheme.lower() != "bearer" or not token.startswith((agents.TOKEN_PREFIX, oauth.ACCESS_PREFIX)) or len(token) > MAX_TOKEN_CHARS \
+            or not token.isascii():
         return ""
     return token
 
 
 def _admit(token: str, address: str):
-    """(agent, too_many). One pooled connection, given back before any tool runs. An address over the
-    limit is turned away without its token being looked at, right or wrong."""
+    """(caller, too_many). One pooled connection, given back before any tool runs. An address over the
+    limit is turned away without its token being looked at, right or wrong. The caller is what the tools
+    read for this request (server._who, server._conn, server._via): an agent acts as itself; a connector as
+    the staff member who allowed it, recorded as arriving by that connector."""
     with db.pooled() as c:
         if signin.hits(c, RATE_KIND, address) >= FAILED_LIMIT:
             return None, True
-        agent = agents.authenticate(c, token)
-        if agent is None:
+        if token.startswith(oauth.ACCESS_PREFIX):
+            who = oauth.authenticate(c, token)
+            caller = who and {"firm_id": who["firm_id"], "actor_id": who["actor_id"], "firm_name": who["firm_name"],
+                              "name": f"{who['name']} via {who['client_name']}", "via": f"connector: {who['client_name']}"[:60],
+                              "staff": who["name"]}
+        else:
+            agent = agents.authenticate(c, token)
+            caller = agent and {"firm_id": agent["firm_id"], "actor_id": agent["actor_id"], "firm_name": agent["firm_name"],
+                                "name": agent["name"]}
+        if caller is None:
             signin.hit(c, RATE_KIND, address)
-        return agent, False
+        return caller, False
 
 
 class Endpoint:
@@ -111,18 +125,17 @@ class Endpoint:
             return _plain(403, "Refused: this endpoint is for agents, not for web pages.")
         token = _token(request)
         if not token:
-            return _unauthorized()          # no query: a scanner without a token does not wake the database
+            return _unauthorized(self.settings)     # no query: a scanner without a token does not wake the database
         if request.method != "POST":
             # No stream to listen on and no session to delete: the protocol says to answer 405.
             return Response(status_code=405, headers={"Allow": "POST", "Cache-Control": "no-store"})
         length = request.headers.get("content-length") or ""
         if length.isdigit() and int(length) > MAX_BODY_BYTES:
             return _plain(413, "Request body too large.")
-        agent, too_many = await run_in_threadpool(_admit, token, auth.client_address(request, self.settings))
+        caller, too_many = await run_in_threadpool(_admit, token, auth.client_address(request, self.settings))
         if too_many:
             return _plain(429, "Too many requests with a bad token from this address. Wait a few minutes.",
                           {"Retry-After": str(signin.RATE_SECONDS)})
-        if agent is None:
-            return _unauthorized()
-        # What the tools read for this request (server._who, server._conn). Never stored anywhere else.
-        return {"firm_id": agent["firm_id"], "actor_id": agent["actor_id"], "firm_name": agent["firm_name"], "name": agent["name"]}
+        if caller is None:
+            return _unauthorized(self.settings)
+        return caller           # what the tools read for this request; never stored anywhere else
