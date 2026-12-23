@@ -146,17 +146,27 @@ def add_actor(conn, firm_id, kind: str, name: str, email: str | None = None) -> 
                             "returning id", (firm_id, kind, name, email)).fetchone()[0]
 
 
+ROLES = ("admin", "staff")
+
+
 @_tx
-def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=None, reset_link=False, via=None) -> dict:
+def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=None, reset_link=False, role=None, via=None) -> dict:
     """Add a staff member, or change the email they sign in to the hosted app with, or turn them off or
     on. A new or changed email forgets the account linked at their first sign-in, and that or turning them
     off ends their sessions. reset_link forgets the linked account with the email left as it is: for when
     the person's account at the provider was made again, or the app was pointed at another Neon Auth (a
     new branch or project), so the account on file can never come back. Their next sign-in links afresh.
-    Returns {"id", "name", "email", "active", "sessions_ended"}."""
+    role is "admin" or "staff": only admins see and change the firm's users. Someone new is staff unless
+    role says otherwise, or admin when the firm has no active admin yet. The firm always keeps at least one
+    active admin: turning off or demoting the last one is refused.
+    Returns {"id", "name", "email", "active", "role", "sessions_ended"}."""
     name = (name or "").strip()
     if not name:
         raise CommandError("Give the staff member's name.")
+    if role is not None:
+        role = str(role).strip().lower()
+        if role not in ROLES:
+            raise CommandError("A role is admin or staff.")
     if email is not None:
         email = email.strip().lower()
         if email.count("@") != 1 or " " in email or email.startswith("@") or "." not in email.split("@")[1]:
@@ -165,20 +175,28 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
                                 "where a.kind = 'staff' and lower(a.email) = %s and not (a.firm_id = %s and a.name = %s)", (email, firm_id, name))
         if other:
             raise CommandError(f"{email} is already the sign-in email of {other['name']} ({other['firm']}). An address signs in one person.")
-    before = audit.one(conn, "select id, name, email, active, signin_subject from actor where firm_id = %s and kind = 'staff' and name = %s for update",
+    # Lock the firm's admins first, so two changes at once cannot both remove "the other" admin.
+    admins = {r["id"] for r in audit.rows(conn, "select id from actor where firm_id = %s and kind = 'staff' and role = 'admin' and active "
+                                                "order by id for update", (firm_id,))}
+    before = audit.one(conn, "select id, name, email, active, role, signin_subject from actor where firm_id = %s and kind = 'staff' and name = %s for update",
                        (firm_id, name))
     if before is None:
         if email is None:
             raise CommandError(f"There is no staff member called {name!r}. Give an email to add one.")
         before, row_id = None, add_actor(conn, firm_id, "staff", name, email)
+        if role is None and not admins:
+            role = "admin"      # a firm with no admin yet: the first person in runs it
     else:
         row_id = before["id"]
     changed = before is not None and ((email is not None and (before["email"] or "").lower() != email)
                                       or (reset_link and before["signin_subject"] is not None))
-    conn.execute("update actor set email = coalesce(%s, email), active = coalesce(%s, active) where id = %s", (email, active, row_id))
+    conn.execute("update actor set email = coalesce(%s, email), active = coalesce(%s, active), role = coalesce(%s, role) where id = %s",
+                 (email, active, role, row_id))
     if changed:
         conn.execute("update actor set signin_issuer = null, signin_subject = null, signin_linked_at = null where id = %s", (row_id,))
-    after = audit.one(conn, "select id, name, email, active from actor where id = %s", (row_id,))
+    after = audit.one(conn, "select id, name, email, active, role from actor where id = %s", (row_id,))
+    if row_id in admins and not (after["active"] and after["role"] == "admin") and len(admins) == 1:
+        raise CommandError(f"{name} is the firm's only active admin. Make someone else an admin first.")
     ended = 0
     if changed or not after["active"]:
         ended = conn.execute("delete from staff_session where actor_id = %s and firm_id = %s", (row_id, firm_id)).rowcount
@@ -186,8 +204,9 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
         from . import oauth
         oauth.revoke_for_staff(conn, firm_id, row_id, actor_id, "sign-in turned off" if not after["active"] else "sign-in email changed")
     audit.record(conn, firm_id, None, actor_id, "staff.signin_set", "actor", row_id,
-                 before=before and {"email": before["email"], "active": before["active"], "linked": before["signin_subject"] is not None},
-                 after={"email": after["email"], "active": after["active"], "sessions_ended": ended}, via=via)
+                 before=before and {"email": before["email"], "active": before["active"], "role": before["role"],
+                                    "linked": before["signin_subject"] is not None},
+                 after={"email": after["email"], "active": after["active"], "role": after["role"], "sessions_ended": ended}, via=via)
     return {**after, "sessions_ended": ended}
 
 

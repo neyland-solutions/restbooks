@@ -22,7 +22,7 @@ from . import audit
 from . import commands as cmd
 
 TOUCH_SECONDS = 60            # last_seen_at is not rewritten more often than this
-STAFF = "a.id as actor_id, a.firm_id, a.name, a.email, f.name as firm_name"
+STAFF = "a.id as actor_id, a.firm_id, a.name, a.email, a.role, f.name as firm_name"
 
 # Why a sign-in was refused. The person sees one of two plain sentences; the audit row has the reason.
 NOT_SET_UP = ("unknown_email", "inactive_staff", "duplicate_email", "no_email", "linked_to_another_account",
@@ -338,9 +338,9 @@ def sweep(conn, idle_minutes: float) -> dict:
 
 
 def staff_list(conn, firm_id, idle_minutes: float = 60) -> list[dict]:
-    """Each staff actor of a firm: sign-in email, whether an account is linked, and open sessions."""
+    """Each staff actor of a firm: sign-in email, role (admin or staff), whether an account is linked, and open sessions."""
     return audit.rows(conn,
-        "select a.id, a.name, a.email, a.active, a.signin_subject is not null as linked, "
+        "select a.id, a.name, a.email, a.active, a.role, a.signin_subject is not null as linked, "
         "  (select count(*) from staff_session s where s.actor_id = a.id and s.expires_at > now() "
         "     and s.last_seen_at > now() - make_interval(secs => %s)) as sessions "
         "from actor a where a.firm_id = %s and a.kind = 'staff' order by a.name", (idle_minutes * 60, firm_id))

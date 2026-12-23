@@ -211,7 +211,7 @@ def authenticate(conn, token: str) -> dict | None:
         "update oauth_grant g set last_used_at = now() from oauth_token t, actor a, firm f "
         "where t.token_hash = %s and t.kind = 'access' and t.expires_at > now() and t.grant_id = g.id and g.revoked_at is null "
         "and a.id = g.actor_id and a.firm_id = g.firm_id and a.kind = 'staff' and a.active and f.id = g.firm_id "
-        "returning g.id as grant_id, g.firm_id, g.actor_id, a.name, f.name as firm_name, g.client_name, g.resource",
+        "returning g.id as grant_id, g.firm_id, g.actor_id, a.name, a.role, f.name as firm_name, g.client_name, g.resource",
         (_hash(token),))
 
 

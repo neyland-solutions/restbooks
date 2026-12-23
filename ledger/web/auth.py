@@ -406,7 +406,7 @@ class Hosted:
             return await _json({"error": "This write did not carry the session token. Reload the page."}, 403)(scope, receive, send)
         # The endpoint uses this same connection (core.Call), so a request costs one checkout.
         scope["ledger"] = {"conn": conn, "firm_id": who["firm_id"], "actor_id": who["actor_id"], "firm_name": who["firm_name"],
-                           "staff": who["name"], "email": who["email"], "token": signin.csrf(token)}
+                           "staff": who["name"], "email": who["email"], "role": who["role"], "token": signin.csrf(token)}
         try:
             await self.app(scope, receive, send)
         except BaseException:

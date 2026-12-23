@@ -18,7 +18,7 @@ def test_the_users_page_is_served_and_wired(conn, firm):
     client, _ = local(conn, firm[0])
     assert client.get("/static/pages/users.js").status_code == 200
     app_js = client.get("/static/app.js").text
-    assert "path: 'users'" in app_js and "'Add user'" in app_js
+    assert "path: 'users'" in app_js and "'Add user'" in app_js and "found.admin && !isAdmin()" in app_js
 
 
 def test_add_a_user_from_the_screen(conn, firm):

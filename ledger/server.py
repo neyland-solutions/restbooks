@@ -110,6 +110,16 @@ def _names():
     return _state["who"][2], os.environ.get("LEDGER_AGENT") or "Claude"
 
 
+def _need_admin():
+    """The firm's users are for admins only. Through a connector: the staff member's role, read afresh on every
+    call. An agent with its own token is no person and has no role, so it is refused. Over stdio the server runs on
+    the owner's own machine: allowed."""
+    caller = _caller.get()
+    if caller is not None and caller.get("role") != "admin":
+        raise ToolError("Only an admin can see or change the firm's users. "
+                        + ("Ask an admin." if caller.get("staff") else "An agent token cannot; connect as an admin instead."))
+
+
 def _this_machine(what: str):
     """Refuse a tool that reads or writes files where the server runs when the caller is somewhere else."""
     if _caller.get() is not None:
@@ -202,13 +212,15 @@ def _firm_write(fn, dry_run: bool, *args, **kwargs):
 @mcp.tool()
 @refusing
 def whoami() -> dict:
-    """The firm and agent this server acts as. Through a connector, the staff member it acts as (staff)."""
+    """The firm and agent this server acts as. Through a connector, the staff member it acts as (staff) and their
+    role (admin or staff: only admins see and change the firm's users)."""
     firm_id, actor = _who()
     firm, agent = _names()
     out = {"firm": firm, "firm_id": firm_id, "agent_id": actor, "agent": agent}
     staff = (_caller.get() or {}).get("staff")
     if staff:
         out["staff"] = staff
+        out["role"] = _caller.get().get("role")
     return out
 
 
@@ -512,23 +524,30 @@ def update_account(book: str, account: str, name: str = "", number: str = "", ta
 @mcp.tool()
 @refusing
 def staff_members() -> list[dict]:
-    """Who may sign in to the hosted app for this firm: name, sign-in email, active, linked (has signed in), open sessions."""
+    """Who may sign in to the hosted app for this firm: name, sign-in email, role (admin or staff), active, linked
+    (has signed in), open sessions. Admins only."""
     from . import signin
+    _need_admin()
     return signin.staff_list(_conn(), _who()[0])
 
 
 @mcp.tool()
 @refusing
 def set_staff_signin(name: str, email: str = "", active: bool | None = None, reset_link: bool = False,
-                     dry_run: bool = True) -> dict:
+                     role: str = "", dry_run: bool = True) -> dict:
     """Give a person sign-in access to the hosted app, or change it. A new name with an email adds a staff member;
     an existing name with an email changes the address they sign in with (their sessions end). active=False turns
     them off (sessions end, no sign-in), True back on. reset_link forgets the account linked at their first sign-in.
-    Firm-wide, not per book. Recorded in the audit log under this agent. Check staff_members first."""
+    role "admin" or "staff" sets their role (only admins see and change users; the firm always keeps one active admin).
+    Firm-wide, not per book. Admins only. Recorded in the audit log under this agent. Check staff_members first."""
+    _need_admin()
     conn = _conn()
     firm_id, actor = _who()
+    caller = _caller.get() or {}
+    if caller.get("staff") == name.strip() and (active is False or reset_link or (role and role.strip().lower() != caller.get("role"))):
+        raise CommandError("You cannot turn off, reset or change the role of your own sign-in through a connector. Ask another admin.")
     run = lambda: cmd.set_staff_signin(conn, firm_id, actor, name, email=email or None, active=active,
-                                       reset_link=reset_link, via=_via())
+                                       reset_link=reset_link, role=role or None, via=_via())
     if not dry_run:
         return {"saved": True, "result": run()}
     with conn.transaction() as tx:
