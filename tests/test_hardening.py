@@ -208,5 +208,6 @@ def test_each_side_sees_its_own_and_the_same_address_means_different_things(conn
     assert who == (a["staff"], a["firm"])
     # A staff member moved to nowhere: turning them off ends what their browser can do at once.
     cli = cmd.add_actor(conn, b["firm"], "system", "cli")
+    cmd.set_staff_signin(conn, b["firm"], cli, "Spare Admin", email=f"spare.{b['tag']}@made-up.invalid", role="admin")   # the firm keeps an admin
     cmd.set_staff_signin(conn, b["firm"], cli, b["staff_name"], active=False)
     assert other.get("/api/books").status_code == 401 and one.get("/api/books").status_code == 200

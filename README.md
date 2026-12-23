@@ -245,10 +245,18 @@ Local settings are unchanged: `LEDGER_DEV_HOME`, `LEDGER_FIRM`, `LEDGER_STAFF`, 
 
 Who may sign in, from the command line (run where `LEDGER_DATABASE_URL` points at the database meant):
 
-    python -m ledger staff --firm "<firm>"                                    list: name, email, linked, open sessions
+    python -m ledger staff --firm "<firm>"                                    list: name, email, role, linked, open sessions
     python -m ledger staff --firm "<firm>" --name "<name>" --email <address>  add the person, or change their address
     python -m ledger staff --firm "<firm>" --name "<name>" --off              turn off (ends their sessions); --on turns back on
     python -m ledger staff --firm "<firm>" --name "<name>" --reset-link       forget the linked account, keep the address
+    python -m ledger staff --firm "<firm>" --name "<name>" --role admin       make them an admin; --role staff: not
+
+Roles: a staff member is an admin or staff. Both work on every client's books. Only admins see the firm's
+users and change them: the Manage users screen (`/api/firm/staff`) and the `staff_members` and `set_staff_signin`
+tools refuse everyone else, including agents with their own token (an admin's connector works). The role is read
+on every request, so a change takes effect at once. The firm always keeps one active admin: turning off or
+demoting the last one is refused. `setup` makes its person an admin; someone added to a firm with no admin
+becomes one; the local web client and the stdio tool server run on the owner's machine and count as admin.
 
 `--reset-link` is for a person who is refused although their address is right: the account linked at their
 first sign-in is gone (it was deleted and made again at Neon Auth), or the app now points at another Neon

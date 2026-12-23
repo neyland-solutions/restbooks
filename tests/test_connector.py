@@ -184,6 +184,7 @@ def test_turning_the_person_off_stops_their_connector_and_firms_never_meet(conn,
     err, said = call(machine, tb["access_token"], "book_summary", book=a["book"])
     assert err                                                          # the other firm's book is not there
     admin = cmd.add_actor(conn, a["firm"], "system", "made-up admin")
+    cmd.set_staff_signin(conn, a["firm"], admin, "Spare Admin", email=f"spare.{a['tag']}@made-up.invalid", role="admin")   # the firm keeps an admin
     cmd.set_staff_signin(conn, a["firm"], admin, "Avocet Preparer", active=False)
     assert rpc(machine, ta["access_token"], "tools/list").status_code == 401
     assert machine.post("/oauth/token", data={"grant_type": "refresh_token", "client_id": "x", "refresh_token": ta["refresh_token"]},

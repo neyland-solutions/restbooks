@@ -11,6 +11,7 @@ For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL wh
     python -m ledger staff --firm "<firm name>" --name "<person>" --email <address>     add a staff member, or set their sign-in email
     python -m ledger staff --firm "<firm name>" --name "<person>" --off                 turn a staff member off (--on: back on)
     python -m ledger staff --firm "<firm name>" --name "<person>" --reset-link          forget the account linked at their first sign-in
+    python -m ledger staff --firm "<firm name>" --name "<person>" --role admin          make them an admin (--role staff: not)
     python -m ledger staff --firm "<firm name>"                                         list staff and their sign-in emails
     python -m ledger agent create --firm "<firm name>" --name <agent> [--token-file <new file>]
                                                               make an agent for /mcp; its token is shown once, or written to the file
@@ -93,15 +94,15 @@ def _hosting(a, conn) -> int:
     cli = cmd.add_actor(conn, firm_id, "system", "cli")
     if a.cmd == "staff":
         if a.name:
-            if not (a.email or a.off or a.on or a.reset_link):
-                raise CommandError("Give --email, --off, --on or --reset-link.")
+            if not (a.email or a.off or a.on or a.reset_link or a.role):
+                raise CommandError("Give --email, --off, --on, --reset-link or --role.")
             row = cmd.set_staff_signin(conn, firm_id, cli, a.name, email=a.email, active=False if a.off else True if a.on else None,
-                                       reset_link=a.reset_link, via="cli")
-            print(f"{row['name']}: signs in as {row['email'] or '(no email)'}, {'active' if row['active'] else 'turned off'}."
+                                       reset_link=a.reset_link, role=a.role, via="cli")
+            print(f"{row['name']}: signs in as {row['email'] or '(no email)'}, {row['role']}, {'active' if row['active'] else 'turned off'}."
                   + (f" {row['sessions_ended']} session(s) ended." if row["sessions_ended"] else ""))
             return 0
         for s in signin.staff_list(conn, firm_id):
-            print(f"{s['name']}: {s['email'] or '(no sign-in email)'}{'' if s['active'] else ', turned off'}"
+            print(f"{s['name']}: {s['email'] or '(no sign-in email)'}, {s['role']}{'' if s['active'] else ', turned off'}"
                   f"{', account linked' if s['linked'] else ''}, {s['sessions']} open session(s)")
         return 0
     if a.action == "create":
@@ -140,8 +141,8 @@ def _setup(a, conn) -> int:
     firm_id = _firm(conn, a.firm)
     print(f"Firm {a.firm}: {'already there' if existed else 'made'}.")
     cli = cmd.add_actor(conn, firm_id, "system", "cli")
-    row = cmd.set_staff_signin(conn, firm_id, cli, a.name, email=a.email, via="cli")
-    print(f"{row['name']} may sign in as {row['email']}. Add others with: python -m ledger staff --firm \"{a.firm}\" --name ... --email ...")
+    row = cmd.set_staff_signin(conn, firm_id, cli, a.name, email=a.email, role="admin", via="cli")
+    print(f"{row['name']} may sign in as {row['email']}, as an admin. Add others with: python -m ledger staff --firm \"{a.firm}\" --name ... --email ...")
     return 0
 
 
@@ -227,6 +228,7 @@ def main(argv):
     turn.add_argument("--off", action="store_true", help="turn the staff member off: their sessions end and they cannot sign in")
     turn.add_argument("--on", action="store_true", help="turn them back on")
     p.add_argument("--reset-link", action="store_true", help="forget the account linked at their first sign-in (their sessions end; the next sign-in links afresh)")
+    p.add_argument("--role", choices=("admin", "staff"), help="admin: may see and change the firm's users; staff: may not")
     p = sub.add_parser("agent", help="agents that may use /mcp on the hosted app")
     p.add_argument("action", choices=("create", "list", "revoke"))
     p.add_argument("--firm", required=True)

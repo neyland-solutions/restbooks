@@ -29,7 +29,7 @@ const ROUTES = [
   { path: 'firm', page: 'firm.js', nav: 'firm', level: 'firm' },
   { path: 'clients', page: 'clients.js', nav: 'clients', level: 'firm' },
   { path: 'firm-settings', page: 'firmsettings.js', nav: 'firm-settings', level: 'firm' },
-  { path: 'users', page: 'users.js', nav: 'users', level: 'firm' },
+  { path: 'users', page: 'users.js', nav: 'users', level: 'firm', admin: true },   // admins only (the API refuses others too)
   { path: 'home', page: 'home.js', nav: 'home' },
   { path: 'overview', page: 'dashboard.js', nav: 'overview' },
   { path: 'dashboard', page: 'dashboard.js', nav: 'overview' },       // the old address of the client overview
@@ -145,10 +145,13 @@ export function openCreate() {
   const content = client
     ? [h('div', { class: 'fly-cols' }, CREATE_ITEMS.map(([title, items]) => col(title, items))),
       h('div', { class: 'fly-note' }, 'Invoices, bills, payroll: not used')]
-    : [h('div', { class: 'fly-cols' }, col('Firm', [['Add client', href('clients', { add: 1 })], ['Add user', href('users', { add: 1 })]])),
+    : [h('div', { class: 'fly-cols' }, col('Firm', [['Add client', href('clients', { add: 1 })], ...(isAdmin() ? [['Add user', href('users', { add: 1 })]] : [])])),
       h('div', { class: 'fly-note' }, 'Open a client to create transactions')];
   createPop = popover(btn, content, { class: 'flyout', place: 'right', role: 'menu', label: 'Create', onClose: () => { createPop = null; } });
 }
+
+// Admins see and change the firm's users; everyone else does not see the way in.
+const isAdmin = () => api.session().role === 'admin';
 
 // The corner mark: the firm's logo (Firm settings), or the firm's first letter when it has none.
 function mark() {
@@ -177,7 +180,7 @@ function drawRail(found) {
       ? [item('Home', 'home', href('home'), nav === 'home'), item('Reports', 'reports', href('reports'), nav === 'reports'),
         h('div', { class: 'rail-head' }, 'PINNED'), item('Accounting', 'accounting', href('banking'), accounting)]
       : [item('Home', 'home', href('firm'), nav === 'firm'), item('Clients', 'clients', href('clients'), nav === 'clients'),
-        item('Users', 'team', href('users'), nav === 'users')]);
+        ...(isAdmin() ? [item('Users', 'team', href('users'), nav === 'users')] : [])]);
 }
 
 // ---------------------------------------------------------------- second-level panel
@@ -289,7 +292,7 @@ function searchBox() {
     const hit = (s) => String(s || '').toLowerCase().includes(q);
     const out = books.filter((b) => hit(b.name)).slice(0, 5).map((b) => ({ label: b.name, hint: 'Client', href: href('home', { client: b.id }) }));
     if (level !== 'client' || !api.book()) {
-      for (const [label, path] of [['Firm home', 'firm'], ['Client list', 'clients'], ['Manage users', 'users']]) if (hit(label)) out.push({ label, hint: 'Page', href: href(path) });
+      for (const [label, path] of [['Firm home', 'firm'], ['Client list', 'clients'], ...(isAdmin() ? [['Manage users', 'users']] : [])]) if (hit(label)) out.push({ label, hint: 'Page', href: href(path) });
       return out;
     }
     for (const [, label, path] of [['home', 'Home', 'home'], ...PANEL_ACCOUNTING, ['settings', 'Settings', 'settings']]) if (hit(label)) out.push({ label, hint: 'Page', href: href(path) });
@@ -360,7 +363,7 @@ function drawTopbar() {
     menu(avatar, [{ heading: `Signed in as ${s.staff}` }, { heading: s.firm },
       ...(api.book() ? [{ label: 'Settings', icon: 'gear', href: href('settings') }] : []),
       { label: 'Firm settings', icon: 'gear', href: href('firm-settings') },
-      { label: 'Manage users', icon: 'team', href: href('users') },
+      ...(isAdmin() ? [{ label: 'Manage users', icon: 'team', href: href('users') }] : []),
       ...(s.hosted ? ['divider', { label: 'Sign out', onClick: () => api.signOut() }] : [])], { align: 'right' });
   });
   fill(topbar,
@@ -420,6 +423,12 @@ async function render() {
   if (!found) {
     document.title = `Not found - ${PRODUCT}`;
     say(emptyState('There is no such page.', null, button('Go to the firm home', { kind: 'primary', onClick: () => go('firm') })));
+    return;
+  }
+  if (found.admin && !isAdmin()) {
+    document.title = `Manage users - ${PRODUCT}`;
+    say(emptyState('Only an admin can manage users.', 'Ask an admin of your firm to add someone or change a sign-in.',
+      button('Go to the firm home', { kind: 'primary', onClick: () => go('firm') })));
     return;
   }
   if (missing) {

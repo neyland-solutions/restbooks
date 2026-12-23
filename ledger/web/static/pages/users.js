@@ -1,24 +1,31 @@
-// Manage users: the firm's staff, who may sign in to the hosted app. Firm-wide, not per client.
+// Manage users: the firm's staff, who may sign in to the hosted app, and their role. Firm-wide, not per client.
+// Admins only: the shell hides the way in from everyone else, and the API refuses them (403).
 //
 //   #/users          the Users tab (GET /api/firm/staff, the staff_members tool)
 //   #/users?add=1    opens the Add user drawer (POST /api/firm/staff, the set_staff_signin tool)
 //
-// Each row's Action: Edit (the sign-in email), and in its menu Make inactive / Make active and Reset sign-in. A changed
-// email, a reset or making someone inactive ends their open sessions.
+// Each row's Action: Edit (the sign-in email), and in its menu Make admin / Make staff, Make inactive / Make active and
+// Reset sign-in. A changed email, a reset or making someone inactive ends their open sessions. Admins see and change
+// users; staff work on every client but cannot. The firm always keeps one active admin (the server refuses otherwise).
 
 import { api } from '/static/api.js';
-import { h, add, table, button, icon, input, field, formDrawer, menu, load, plural, setQuery, toast, confirmDialog } from '/static/ui.js';
+import { h, add, table, button, icon, input, select, field, formDrawer, menu, load, plural, setQuery, toast, confirmDialog } from '/static/ui.js';
 
 export const title = 'Manage users';
 
 const post = (body, dryRun) => api.post('/api/firm/staff', { ...body, dry_run: dryRun });
 
 const statusOf = (s) => (!s.active ? 'Inactive' : !s.email ? 'No email' : s.linked ? 'Active' : 'Invited');
+const ROLE = { admin: 'Admin', staff: 'Staff' };
+const roleHint = (r) => (r === 'admin' ? 'Works on every client, and sees and changes users' : 'Works on every client; cannot see or change users');
 const statusHint = (s) => (!s.active ? 'Cannot sign in' : !s.email ? 'Cannot sign in until an email is set: use Edit' : s.linked ? 'Has signed in' : 'Has not signed in yet');
 
 function addUser(hosted, onSaved) {
   const name = input({ placeholder: 'First and last name', autocomplete: 'off' });
   const email = input({ type: 'email', placeholder: 'name@example.com', autocomplete: 'off' });
+  const role = select([['staff', 'Staff'], ['admin', 'Admin']], 'staff');
+  const roleNote = h('div', { class: 'muted' }, roleHint('staff'));
+  role.addEventListener('change', () => { roleNote.textContent = roleHint(role.value); });
   return formDrawer({
     title: 'Add user',
     subtitle: 'They can work on every client of the firm.',
@@ -26,19 +33,21 @@ function addUser(hosted, onSaved) {
     body: [
       field('Name', name, { required: true, hint: 'Shown in the audit log beside everything they do.' }),
       field('Email', email, { required: true, hint: 'The address they sign in with: their Google account, or the mailbox their sign-in codes go to.' }),
+      field('Role', h('div', null, role, roleNote)),
     ],
     saveLabel: 'Add user',
     collect() {
       if (!name.value.trim()) throw new Error('Enter their name.');
       if (!email.value.trim()) throw new Error('Enter the email they sign in with.');
-      return { name: name.value.trim(), email: email.value.trim() };
+      return { name: name.value.trim(), email: email.value.trim(), role: role.value };
     },
     oneStep: true,
     submit: post,
     onSaved: (r, p) => {
+      const as = p.role === 'admin' ? ' as an admin' : '';
       toast(hosted
-        ? `${p.name} added. They sign in at this site as ${p.email.toLowerCase()}. Nothing is emailed: send them the address.`
-        : `${p.name} added. They sign in to the hosted site as ${p.email.toLowerCase()}.`, { ms: 8000 });
+        ? `${p.name} added${as}. They sign in at this site as ${p.email.toLowerCase()}. Nothing is emailed: send them the address.`
+        : `${p.name} added${as}. They sign in to the hosted site as ${p.email.toLowerCase()}.`, { ms: 8000 });
       onSaved();
     },
   });
@@ -78,6 +87,18 @@ async function setActive(s, on, onSaved) {
   } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
+async function setRole(s, role, onSaved) {
+  const yes = await confirmDialog(role === 'admin'
+    ? { title: `Make ${s.name} an admin?`, message: `${s.name} will be able to see and change every user, including adding people and turning them off.`, confirmLabel: 'Make admin' }
+    : { title: `Make ${s.name} staff?`, message: `${s.name} keeps working on every client but will no longer see or change users.`, confirmLabel: 'Make staff' });
+  if (!yes) return;
+  try {
+    await post({ name: s.name, role }, false);
+    toast(`${s.name} is ${role === 'admin' ? 'an admin' : 'staff'}.`);
+    onSaved();
+  } catch (e) { toast(e.message, { kind: 'error' }); }
+}
+
 async function resetLink(s, onSaved) {
   const yes = await confirmDialog({ title: `Reset ${s.name}'s sign-in?`,
     message: `Forgets the account linked at ${s.name}'s first sign-in and ends their open sessions. Their email stays ${s.email}. Use it when their Google account or sign-in account was made again.`,
@@ -101,6 +122,9 @@ export async function render(el, ctx) {
   // You cannot end your own session from here (hosted): the server refuses it too.
   const self = (s) => hosted && s.me;
   const more = (s, btn) => menu(btn, [
+    s.role === 'admin'
+      ? { label: 'Make staff', disabled: self(s), hint: self(s) ? 'This is you' : '', onClick: () => setRole(s, 'staff', draw) }
+      : { label: 'Make admin', disabled: !s.active, hint: !s.active ? 'Inactive' : '', onClick: () => setRole(s, 'admin', draw) },
     s.active ? { label: 'Make inactive', disabled: self(s), hint: self(s) ? 'This is you' : '', onClick: () => setActive(s, false, draw) }
       : { label: 'Make active', onClick: () => setActive(s, true, draw) },
     { label: 'Reset sign-in', disabled: !s.linked || self(s), hint: !s.linked ? 'Not signed in yet' : self(s) ? 'This is you' : '',
@@ -125,7 +149,7 @@ export async function render(el, ctx) {
         { key: 'name', label: 'Name', render: (s) => [s.name, s.me ? h('span', { class: 'muted' }, ' (you)') : null] },
         { key: 'email', label: 'Email', render: (s) => s.email || '--' },
         { key: 'status', label: 'Status', width: '14%', value: statusOf, render: (s) => h('span', { title: statusHint(s) }, statusOf(s)) },
-        { key: 'role', label: 'Role', width: '14%', value: () => 'Staff', title: 'Every user works on every client of the firm' },
+        { key: 'role', label: 'Role', width: '14%', value: (s) => ROLE[s.role] || s.role, render: (s) => h('span', { title: roleHint(s.role) }, ROLE[s.role] || s.role) },
         { key: 'action', label: 'Action', align: 'right', width: '160px', sortable: false, render: (s) => {
           const caret = h('button', { type: 'button', class: 'mu-caret', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `More for ${s.name}`,
             onClick: () => { if (caret.getAttribute('aria-expanded') !== 'true') more(s, caret); } }, icon('down', 14));

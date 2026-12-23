@@ -1,5 +1,5 @@
-"""The firm's team: who may sign in to the hosted app (the staff_members and set_staff_signin tools, and
-python -m ledger staff). Firm-wide, not per book."""
+"""The firm's team: who may sign in to the hosted app, and who is an admin (the staff_members and set_staff_signin
+tools, and python -m ledger staff). Firm-wide, not per book. Admins only: anyone else is refused (403)."""
 from ..core import get, post
 from ... import commands as cmd, signin
 from ...errors import CommandError
@@ -9,31 +9,36 @@ routes = []
 
 @get(routes, "/api/firm/staff")
 def staff_members(c):
-    """Every staff member: name, sign-in email, active, linked (has signed in), open sessions. `me` marks the
+    """Every staff member: name, sign-in email, role, active, linked (has signed in), open sessions. `me` marks the
     person this screen acts as."""
+    c.need_admin()
     return [{**s, "me": s["name"] == c.staff} for s in signin.staff_list(c.conn, c.firm_id)]
 
 
 @post(routes, "/api/firm/staff")
 def set_staff(c):
     """Add a staff member (a new name with an email), change the email someone signs in with, turn them off
-    (active false) or back on, or forget the account linked at their first sign-in (reset_link). A changed email,
-    a reset or turning off ends their sessions. Dry run unless dry_run is false.
+    (active false) or back on, forget the account linked at their first sign-in (reset_link), or set their role
+    (admin or staff). A changed email, a reset or turning off ends their sessions. The firm always keeps one active
+    admin. Dry run unless dry_run is false.
 
-    On the hosted site the person signed in cannot turn themselves off, change their own email or reset their own link: each
-    would end the session they are using. Another staff member, an agent or the command line can."""
+    On the hosted site the person signed in cannot turn themselves off, change their own email, reset their own link
+    or change their own role: another admin, or the command line, can."""
+    c.need_admin()
     name = c.need("name")
     email = c.text("email")
+    role = c.text("role")
     active = c.body.get("active")
     if active is not None and not isinstance(active, bool):
         raise CommandError("active is true or false.")
     reset_link = c.flag("reset_link")
     if c.site.hosted and name == c.staff:
         mine = _email_of(c, name)
-        if active is False or reset_link or (email is not None and email.strip().lower() != (mine or "")):
-            raise CommandError("You cannot turn off, re-email or reset your own sign-in from here: it would end the session "
-                               "you are using. Ask another staff member to do it.")
-    return c.firm_write(cmd.set_staff_signin, name, email=email, active=active, reset_link=reset_link)
+        if active is False or reset_link or (email is not None and email.strip().lower() != (mine or "")) \
+                or (role is not None and role.strip().lower() != c.role):
+            raise CommandError("You cannot turn off, re-email, reset or change the role of your own sign-in from here. "
+                               "Ask another admin to do it.")
+    return c.firm_write(cmd.set_staff_signin, name, email=email, active=active, reset_link=reset_link, role=role)
 
 
 def _email_of(c, name) -> str | None:
