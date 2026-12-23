@@ -114,8 +114,9 @@ def create_app(conn=None, firm: str | None = None, staff: str | None = None, set
     routes += auth.routes(settings, verifier, provider, mailer or settings.mailer())
     if settings.mcp_http:
         # Imported only when it is on: the tool server and the MCP package are not loaded otherwise.
-        from . import mcp_http
+        from . import mcp_http, oauth_http
         routes.append(Route(auth.MCP_PATH, endpoint=mcp_http.Endpoint(settings)))
+        routes += oauth_http.routes(settings)      # connectors: a person lets an app such as Claude act as them (ledger/oauth.py)
     app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={db.SchemaBehind: auth.schema_behind})
     app.state.site, app.state.auth, app.state.neon, app.state.oidc = site, settings, verifier, provider
     app.add_middleware(auth.Hosted, settings=settings)

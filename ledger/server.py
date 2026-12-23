@@ -92,6 +92,12 @@ def _release():
         db.checkin(caller.pop("conn"))
 
 
+def _via() -> str:
+    """How a write arrived, for the audit row: "mcp" for an agent; "connector: <app>" for a staff member's connector."""
+    caller = _caller.get()
+    return (caller or {}).get("via") or "mcp"
+
+
 def _names():
     """(firm name, agent name) of the caller."""
     caller = _caller.get()
@@ -169,9 +175,9 @@ def _write(fn, dry_run: bool, book_id, *args, **kwargs):
     conn = _conn()
     firm_id, actor = _who()
     if not dry_run:
-        return {"saved": True, "result": fn(conn, firm_id, book_id, actor, *args, via="mcp", **kwargs)}
+        return {"saved": True, "result": fn(conn, firm_id, book_id, actor, *args, via=_via(), **kwargs)}
     with conn.transaction() as tx:
-        out = fn(conn, firm_id, book_id, actor, *args, via="mcp", **kwargs)
+        out = fn(conn, firm_id, book_id, actor, *args, via=_via(), **kwargs)
         raise psycopg.Rollback(tx)
     return {"dry_run": True, "saved": False, "would_return": out}
 
@@ -181,9 +187,9 @@ def _firm_write(fn, dry_run: bool, *args, **kwargs):
     conn = _conn()
     firm_id, actor = _who()
     if not dry_run:
-        return {"saved": True, "result": fn(conn, firm_id, actor, *args, via="mcp", **kwargs)}
+        return {"saved": True, "result": fn(conn, firm_id, actor, *args, via=_via(), **kwargs)}
     with conn.transaction() as tx:
-        out = fn(conn, firm_id, actor, *args, via="mcp", **kwargs)
+        out = fn(conn, firm_id, actor, *args, via=_via(), **kwargs)
         raise psycopg.Rollback(tx)
     return {"dry_run": True, "saved": False, "would_return": out}
 
@@ -193,10 +199,14 @@ def _firm_write(fn, dry_run: bool, *args, **kwargs):
 @mcp.tool()
 @refusing
 def whoami() -> dict:
-    """The firm and agent this server acts as."""
+    """The firm and agent this server acts as. Through a connector, the staff member it acts as (staff)."""
     firm_id, actor = _who()
     firm, agent = _names()
-    return {"firm": firm, "firm_id": firm_id, "agent_id": actor, "agent": agent}
+    out = {"firm": firm, "firm_id": firm_id, "agent_id": actor, "agent": agent}
+    staff = (_caller.get() or {}).get("staff")
+    if staff:
+        out["staff"] = staff
+    return out
 
 
 @mcp.tool()
@@ -493,7 +503,7 @@ def set_staff_signin(name: str, email: str = "", active: bool | None = None, res
     conn = _conn()
     firm_id, actor = _who()
     run = lambda: cmd.set_staff_signin(conn, firm_id, actor, name, email=email or None, active=active,
-                                       reset_link=reset_link, via="mcp")
+                                       reset_link=reset_link, via=_via())
     if not dry_run:
         return {"saved": True, "result": run()}
     with conn.transaction() as tx:

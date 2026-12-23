@@ -103,6 +103,15 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                 assert answer.status_code in (400, 401, 405), (method, path, answer.status_code)     # no sign-in token, no secret, wrong method
             elif path == "/mcp":
                 assert answer.status_code == 401 and not answer.content, (method, path)
+            elif path.startswith("/.well-known/"):      # a connector's public metadata: addresses, no book data
+                assert answer.status_code == (200 if method in ("GET", "HEAD") else 405), (method, path, answer.status_code)
+            elif path in ("/oauth/register", "/oauth/token", "/oauth/revoke"):     # posted by programs; nothing here without a code or token
+                assert answer.status_code in ((200, 400, 401) if method == "POST" else (405,)), (method, path, answer.status_code)
+            elif path in ("/oauth/authorize", "/oauth/allow"):  # signed-in routes: to the sign-in page, or refused
+                if method in ("GET", "HEAD"):
+                    assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next="), (method, path)
+                else:
+                    assert answer.status_code == 401, (method, path, answer.status_code)
             elif path == "/" and method in ("GET", "HEAD"):
                 assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next=%2F%3F"), (method, path)
             else:
