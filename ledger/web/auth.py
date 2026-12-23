@@ -42,8 +42,12 @@ from . import oidc as oidc_mod
 HERE = pathlib.Path(__file__).resolve().parent
 UPKEEP_PATH = "/internal/upkeep"    # the host's scheduler calls this; closed to anyone without CRON_SECRET
 MCP_PATH = "/mcp"                   # the agent tool server over HTTP (mcp_http.py): its own bearer token check, never a session
+# Connectors (oauth_http.py): what a client reads and posts before it has a token. Programs, not pages: no session, no Origin.
+CONNECTOR_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + MCP_PATH,
+                   "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke")
+MACHINE_PATHS = (MCP_PATH, "/oauth/register", "/oauth/token", "/oauth/revoke")    # posts that come from programs, not from pages
 OPEN_PATHS = ("/login", "/auth/neon", "/logout", UPKEEP_PATH, MCP_PATH,      # reachable without a session
-              "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback")
+              "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback", *CONNECTOR_PATHS)
 OPEN_PREFIXES = ("/static/",)       # the sign-in page's script, stylesheet and icon; no book data is under /static
 NEON_NAMES = ("LEDGER_NEON_AUTH_URL", "LEDGER_BASE_URL")
 EMAIL_NAMES = ("LEDGER_SMTP_HOST", "LEDGER_SMTP_FROM", "LEDGER_SMTP_USER", "LEDGER_SMTP_PORT", "LEDGER_SMTP_SECURITY", "LEDGER_EMAIL_CODES_TO_LOG")
@@ -103,6 +107,9 @@ class Settings:
     cron_secret: str | None = dataclasses.field(default=None, repr=False)   # CRON_SECRET: lets the host's scheduler run the upkeep pass
     serverless: bool = False              # run as a function (Vercel)
     mcp_http: bool = False                # LEDGER_MCP_HTTP=1: the agent tool server answers on /mcp
+    # LEDGER_CONNECTOR_HOSTS: where a connector (ledger/oauth.py) may send a person back to after they allow it,
+    # comma separated host names; this machine is always allowed (a client running here). Only with mcp_http.
+    connector_hosts: tuple = ("claude.ai", "claude.com")
     smtp: "mail.Smtp | None" = None       # LEDGER_SMTP_*: codes go by email through this server
     codes_to_log: bool = False            # LEDGER_EMAIL_CODES_TO_LOG=1: codes go to the server's log (a first try on this machine)
     oidc_issuer: str | None = None        # LEDGER_OIDC_ISSUER: an OpenID Connect provider, like https://accounts.google.com
@@ -164,7 +171,11 @@ class Settings:
                 raise ConfigError(f"{name} must use https (http is accepted only for a trial on this machine).")
             return value
 
-        common = dict(session_hours=hours, idle_minutes=idle, proxy_hops=int(hops), cron_secret=cron, serverless=serverless, mcp_http=mcp_http)
+        hosts = tuple(h.strip().lower() for h in (get("LEDGER_CONNECTOR_HOSTS") or "claude.ai,claude.com").split(",") if h.strip())
+        if not hosts or any("/" in h or ":" in h or " " in h for h in hosts):
+            raise ConfigError("LEDGER_CONNECTOR_HOSTS must be host names separated by commas, like claude.ai,claude.com.")
+        common = dict(session_hours=hours, idle_minutes=idle, proxy_hops=int(hops), cron_secret=cron, serverless=serverless, mcp_http=mcp_http,
+                      connector_hosts=hosts)
         if given["LEDGER_NEON_AUTH_URL"] and open_given:
             raise ConfigError("Choose one way to sign in: Neon Auth (LEDGER_NEON_AUTH_URL), or email codes and OpenID Connect "
                               "(LEDGER_SMTP_*, LEDGER_OIDC_*). Not both. Unset " + ", ".join(["LEDGER_NEON_AUTH_URL"] + open_given[:1]) + " or the other.")
@@ -366,7 +377,7 @@ class Hosted:
             refuse = "This site answers only at its own address."
         elif api_call and h.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
             refuse = "Requests from another site are refused."
-        elif method not in SAFE_METHODS and path != MCP_PATH:
+        elif method not in SAFE_METHODS and path not in MACHINE_PATHS:
             source = h.get("origin") or h.get("referer") or ""
             if neonauth.origin(source) != s.base_url:
                 refuse = "Refused: this request did not come from a page of this site."

@@ -180,6 +180,9 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
     ended = 0
     if changed or not after["active"]:
         ended = conn.execute("delete from staff_session where actor_id = %s and firm_id = %s", (row_id, firm_id)).rowcount
+        # Connectors they allowed (Claude acting as them) stop too.
+        from . import oauth
+        oauth.revoke_for_staff(conn, firm_id, row_id, actor_id, "sign-in turned off" if not after["active"] else "sign-in email changed")
     audit.record(conn, firm_id, None, actor_id, "staff.signin_set", "actor", row_id,
                  before=before and {"email": before["email"], "active": before["active"], "linked": before["signin_subject"] is not None},
                  after={"email": after["email"], "active": after["active"], "sessions_ended": ended}, via=via)

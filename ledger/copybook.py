@@ -55,7 +55,7 @@ BOOK_TABLES = {"book", "account", "class", "contact", "entry_sequence", "entry",
                "bank_line", "reconciliation", "cleared_line", "audit_event"}
 OTHER_TABLES = {"firm", "actor", "account_type", "schema_migration", "staff_session", "signin_rate", "signin_token_used",
                 "signin_code", "signin_oidc_pending",
-                "agent_token"}
+                "agent_token", "oauth_client", "oauth_grant", "oauth_code", "oauth_token"}   # access records: never copied
 # Tables outside the book that a book row may point at, and what happens to the reference.
 OUTSIDE = {"firm": "the target firm", "actor": "the same person in the target firm", "account_type": "kept as it is"}
 # Done after the others, one reconciliation at a time: a line is cleared only into an open reconciliation.

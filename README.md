@@ -283,6 +283,23 @@ In `.mcp.json`, with the token in an environment variable of the machine that ru
       "headers": { "Authorization": "Bearer ${RESTBOOKS_AGENT_TOKEN}" }
     }
 
+### Connectors (Claude as a staff member)
+
+With `LEDGER_MCP_HTTP=1`, a staff member can also connect an app such as Claude to `/mcp` as themselves, with no
+token to copy: in Claude, Settings > Connectors > Add custom connector, address `https://<site>/mcp`. Claude finds
+out how to sign in from the 401, registers itself, and sends the person to RestBooks' own sign-in page and then
+a consent page ("Claude wants to use RestBooks as you"). After Allow, Claude acts as that person
+(`ledger/oauth.py`, `ledger/web/oauth_http.py`; OAuth 2.1 as the MCP authorization spec has it).
+
+- Every write is recorded under the person's own actor, `via` = `connector: <app>`; `whoami` names them.
+- It stops when the person's sign-in is turned off or their email changes (`set_staff_signin`), when the app
+  gives its token up, or when a refresh token is used twice (taken as copied).
+- Registering grants nothing. PKCE (S256) is required. An app may only send the person back to `claude.ai`,
+  `claude.com` (change with `LEDGER_CONNECTOR_HOSTS`, comma separated) or this machine.
+- Access tokens last an hour, refresh tokens 30 days and once each. Only hashes are stored; the upkeep pass
+  clears what has run out.
+- Agent tokens (above) stay for unattended agents that act as themselves.
+
 ### Upkeep
 
 `vercel.json` asks Vercel to call `GET /internal/upkeep` once a day (09:20 UTC) with
