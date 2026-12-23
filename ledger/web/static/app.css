@@ -469,6 +469,31 @@ a.money:hover { color: var(--link); text-decoration: underline; }
 
 .list-filters { display: flex; align-items: center; gap: 12px; padding: 0 0 14px; flex-wrap: wrap; }
 .list-filters .grow { flex: 1; }
+/* ---- Manage users (pages/users.js): one tab, search and Add user, an uppercase list, outlined Edit per row */
+.mu { padding: 6px 4px 24px; }
+.mu-title { font-size: 28px; font-weight: 650; margin: 4px 0 8px; }
+.mu-tabs { margin-bottom: 30px; }
+.mu-tabs button { cursor: default; padding: 8px 12px; }
+.mu-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+.mu-bar .grow { flex: 1; }
+.mu-search { width: 325px; }
+.mu-search .icon { left: 10px; right: auto; }
+.mu-search .input { height: 36px; padding: 0 12px 0 34px; }
+.mu .table-wrap { max-height: none; overflow: visible; }
+.mu .tbl thead th { background: var(--card); text-transform: uppercase; font-size: 12.5px; letter-spacing: .02em; font-weight: 650;
+  padding-top: 14px; padding-bottom: 14px; border-radius: 0; }
+.mu .tbl th.sortable:not(.sorted-asc):not(.sorted-desc) span::after { content: " \2195"; font-size: 11px; color: var(--muted); }
+.mu .tbl td { padding-top: 14px; padding-bottom: 14px; }
+.mu .tbl tbody tr:hover { background: var(--card); }
+.mu .tbl .empty-row td { padding: 42px 12px; color: var(--text-2); }
+.mu .tbl .empty-row strong { display: block; font-size: 17px; color: var(--text); margin-bottom: 2px; }
+.mu-split { display: inline-flex; border: 1.5px solid var(--green); border-radius: 4px; overflow: hidden; }
+.mu-split button { border: 0; background: var(--card); color: var(--green); font-weight: 650; font-size: 13px; height: 28px; padding: 0 12px; cursor: pointer; }
+.mu-split button:hover:not(:disabled) { background: var(--green-soft); }
+.mu-split button:disabled { color: var(--muted); cursor: default; }
+.mu-split .mu-caret { padding: 0 6px; border-left: 1.5px solid var(--green); display: grid; place-items: center; }
+.mu-foot { display: flex; justify-content: flex-end; padding: 14px 4px 0; border-top: 1px solid var(--line-strong); margin-top: -1px;
+  color: var(--text-2); font-size: 13px; }
 .searchbox { position: relative; width: 250px; max-width: 100%; }
 .searchbox .icon { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .searchbox .input { padding-right: 34px; }

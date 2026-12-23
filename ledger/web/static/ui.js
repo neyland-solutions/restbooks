@@ -58,7 +58,8 @@
 //     The two-step save every write uses: Review runs collect() -> submit(payload, true) (the dry run) and shows
 //     preview(result, payload); Save then runs submit(payload, false) and calls onSaved(result, payload).
 //     collect may throw an Error to stop with a message. Enter in a field presses the main button; any edit after a
-//     review goes back to Review.
+//     review goes back to Review. oneStep: true skips the review: the main button (saveLabel) saves at once. For
+//     simple, easily undone adds only; the API's dry run stays for agents.
 //   confirmDialog({title, message, confirmLabel, cancelLabel, danger}) -> Promise<boolean>
 //   askText({title, message, label, placeholder, value, required, confirmLabel, danger}) -> Promise<string | null>
 //   closeOverlays()                                closes every open drawer and dialog. The router calls it when the page changes.
@@ -147,6 +148,7 @@ const ICONS = {
   create: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 8v8M8 12h8',
   clients: 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M14.5 9a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 14.2c2.7.4 4.5 2.6 4.5 5.8',
   reports: 'M4 4v16h16M7.5 15l3.5-4.5 3 3 5-7',
+  team: 'M9 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 20c0-3.9 3.1-7 7-7s7 3.1 7 7',
   accounting: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6',
   help: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8M12 17h.01',
   bell: 'M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0',
@@ -760,7 +762,8 @@ export function drawer({ title, subtitle, body, footer, width = 480, onClose } =
 }
 
 export function formDrawer({ title, subtitle, body, width, collect, submit, preview, reviewLabel = 'Review', saveLabel = 'Save',
-  onSaved } = {}) {
+  onSaved, oneStep = false } = {}) {
+  if (oneStep) reviewLabel = saveLabel;   // one click saves: no dry run shown first
   let reviewed = null;   // the payload that passed its dry run
   let busy = false;
   const note = h('div', { class: 'form-note', role: 'alert' });
@@ -792,7 +795,12 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
     busy = true;
     main.disabled = true;
     try {
-      if (!reviewed) {
+      if (oneStep) {
+        const payload = await collect();
+        const result = await submit(payload, false);
+        d.close();
+        if (onSaved) onSaved(result, payload);
+      } else if (!reviewed) {
         const payload = await collect();
         const result = await submit(payload, true);
         reviewed = payload;
