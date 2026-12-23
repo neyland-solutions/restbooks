@@ -14,4 +14,5 @@ fpdf2>=2.8
 # Local only. None of these is listed for the host.
 uvicorn>=0.57        # the web server for `python -m ledger web`; a host brings its own (mcp installs it too)
 pgserver>=0.1.4      # the local dev database
+openpyxl>=3.1        # reads QuickBooks Desktop Excel exports (`python -m ledger import-qbd`); CSV needs nothing
 pytest>=8

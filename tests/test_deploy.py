@@ -19,9 +19,9 @@ from test_signin import AUTH_URL, CRON, SITE, settings
 ROOT = db.ROOT
 HOSTED = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": SITE}
 # Installed for development only. The web app must start without any of them.
-LOCAL_ONLY = ("pgserver", "pytest", "uvicorn")
+LOCAL_ONLY = ("openpyxl", "pgserver", "pytest", "uvicorn")
 # Parts of ledger that stay on the owner's machine and are left out of the bundle (vercel.json, .vercelignore).
-NOT_SHIPPED = ("ledger/__main__.py", "ledger/demo.py", "ledger/qbo.py", "ledger/importer.py")
+NOT_SHIPPED = ("ledger/__main__.py", "ledger/demo.py", "ledger/qbo.py", "ledger/qbdexport.py", "ledger/importer.py")
 
 
 def name_of(requirement: str) -> str:
