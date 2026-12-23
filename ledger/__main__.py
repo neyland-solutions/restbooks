@@ -4,6 +4,9 @@
     python -m ledger demo          (with LEDGER_DEV_HOME set to an empty demo folder; see ledger/demo.py)
     python -m ledger import <bundle.json> --firm "<firm name>" [--as "<person>"]
     python -m ledger tieout <bundle.json> --firm "<firm name>"
+    python -m ledger import-qbd <folder> --firm "<firm name>" --book "<book name>" [--write]
+                                       QuickBooks Desktop report exports -> a book; a dry run unless --write
+                                       (ledger/qbdexport.py)
     python -m ledger web [--port 8765] [--open] [--real]      (the local web client; see ledger/web/README.md)
 
 For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL when that is set:
@@ -193,6 +196,67 @@ def _qbo(a):
     return 0 if checks["ok"] else 2
 
 
+def _import_qbd(a) -> int:
+    """Read the exports, say what they hold and what stops them, then load and tie out. Without --write the
+    load is undone. Prints counts, account names and dates; never contact names."""
+    import json
+
+    from . import qbdexport
+    types = {}
+    for given in a.account_type:
+        name, sep, typ = given.rpartition("=")
+        if not sep or not name.strip() or not typ.strip():
+            print(f'--account-type takes "NAME=TYPE", not {given!r}.')
+            return 1
+        types[name.strip()] = typ.strip()
+    try:
+        bundle, rep = qbdexport.read(a.folder, a.book, types)
+    except CommandError as e:
+        print(e)
+        return 1
+    c = rep["counts"]
+    print(f"Read: {c['accounts']} accounts ({c['account numbers']} with numbers), {c['transactions']} transactions "
+          f"({c['lines']} lines) from {rep['first'] or '-'} to {rep['last'] or '-'}, {c['contacts']} names, "
+          f"{c['classes']} classes, {c['trial balances']} trial balance(s).")
+    if rep["types"]:
+        print("Types: " + ", ".join(f"{k or '(none)'} {v}" for k, v in sorted(rep["types"].items(), key=lambda kv: -kv[1])))
+    print(f"Opening balances: {rep['opening']} trial balance." if rep["opening"] else "Opening balances: none, built from zero.")
+    if c.get("short_name_lines"):
+        print(f"{c['short_name_lines']} line(s) matched by a sub-account's own name.")
+    for n in rep["notes"]:
+        print(f"Note: {n}")
+    if a.bundle_out:
+        path = pathlib.Path(a.bundle_out).resolve()
+        if db.ROOT in path.parents:
+            print("Write the bundle outside the repository: it holds client data.")
+            return 1
+        path.write_text(json.dumps(bundle, indent=1), encoding="utf-8")
+        print(f"Bundle written to {path}.")
+    if rep["problems"]:
+        print(f"{len(rep['problems'])} problem(s); nothing was loaded:")
+        for p in rep["problems"][:30]:
+            print(f"  - {p}")
+        return 2
+    conn = db.connect()
+    print("Database: " + ("hosted (LEDGER_DATABASE_URL)." if db.hosted() else f"local, {db.dev_home()}."))
+    try:
+        firm_id = _existing_firm(conn, a.firm)
+        actor = cmd.add_actor(conn, firm_id, "system" if a.person == "import" else "staff", a.person)
+        out = qbdexport.load(conn, firm_id, actor, bundle, write=a.write, allow_differences=a.allow_differences)
+    except CommandError as e:
+        print(e)
+        return 1
+    print("Load: " + ", ".join(f"{k} {v}" for k, v in out["load"].items() if k not in ("book_id", "accounts_skipped")))
+    bad = _print_tieout(out["tie_out"])
+    if out["saved"]:
+        print(f"Saved: book {a.book!r}." + (" It does NOT tie out (--allow-differences)." if bad else ""))
+    elif a.write:
+        print("Not saved: the book does not tie out. Fix the exports, or add --allow-differences.")
+    else:
+        print("Dry run: nothing was saved. Add --write to save" + (" (it does not tie out yet)." if bad else "."))
+    return 0 if (out["saved"] or not a.write) and not bad else 1
+
+
 def main(argv):
     if argv[:1] == ["copy-book"]:
         from . import copybook
@@ -207,6 +271,16 @@ def main(argv):
         p.add_argument("bundle")
         p.add_argument("--firm", required=True)
         p.add_argument("--as", dest="person", default="import")
+    p = sub.add_parser("import-qbd", help="QuickBooks Desktop report exports -> a book (a dry run unless --write)")
+    p.add_argument("folder", help="the folder with the Account Listing, Journal and Trial Balance exports (.xlsx or .csv)")
+    p.add_argument("--firm", required=True)
+    p.add_argument("--book", required=True, help="the book's name here; running again with the same name tops it up")
+    p.add_argument("--account-type", action="append", default=[], metavar="NAME=TYPE",
+                   help="the type of an account the Account Listing leaves out (repeat for each)")
+    p.add_argument("--write", action="store_true", help="save it; without this nothing is saved")
+    p.add_argument("--allow-differences", action="store_true", help="with --write, save even when it does not tie out")
+    p.add_argument("--bundle-out", help="also write the import bundle here (outside the repository)")
+    p.add_argument("--as", dest="person", default="import")
     p = sub.add_parser("qbo-connect")
     p.add_argument("--realm", required=True)
     p = sub.add_parser("extract-qbo")
@@ -248,6 +322,8 @@ def main(argv):
             print(f"Not started: {e}")
             return 1
         return serve(a.port, a.open, a.real)
+    if a.cmd == "import-qbd":
+        return _import_qbd(a)
     if a.cmd in ("qbo-connect", "extract-qbo"):
         return _qbo(a)
     if a.cmd == "agent" and a.action != "list" and not a.name:

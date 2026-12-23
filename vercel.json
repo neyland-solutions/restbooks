@@ -9,7 +9,7 @@
   },
   "functions": {
     "ledger/web/app.py": {
-      "excludeFiles": "{tests/**,docs/**,schema/**,data/**,ledger/__main__.py,ledger/demo.py,ledger/qbo.py,ledger/importer.py,ledger/web/README.md,requirements-dev.txt,README.md,PROJECT.md}"
+      "excludeFiles": "{tests/**,docs/**,schema/**,data/**,ledger/__main__.py,ledger/demo.py,ledger/qbo.py,ledger/qbdexport.py,ledger/importer.py,ledger/web/README.md,requirements-dev.txt,README.md,PROJECT.md}"
     }
   },
   "crons": [

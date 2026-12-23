@@ -15,6 +15,7 @@ bank and card activity, code it, post journal entries, reconcile, and produce st
 | `ledger/audit.py` | Row helpers and the audit trail |
 | `ledger/queries.py` | Reads that are not reports: books, accounts, classes, contacts, entries, audit log |
 | `ledger/importer.py` | Import a book from a source-neutral bundle and tie it out to the source's trial balances |
+| `ledger/qbdexport.py` | QuickBooks Desktop report exports (Account Listing, Journal, Trial Balance; Excel or CSV) -> import bundle; no SDK |
 | `ledger/qbo.py` | QuickBooks Online extractor: API -> import bundle (chart, classes, names, opening, Journal report, month-end trial balances), read-only |
 | `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
 | `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
@@ -112,6 +113,33 @@ python -m ledger import <bundle> --firm "<firm>"
 - `--raw` keeps every API response; `--offline` rebuilds the bundle from them without calling Intuit.
 - Prints counts and checks only. Exit 2 when something does not add up (unbalanced, unmatched accounts,
   or a book that tracks classes when the Journal report gives no class column).
+
+## QuickBooks Desktop import (from report exports)
+
+No add-on or SDK: three reports any QuickBooks Desktop user can export. In QuickBooks, export each to Excel
+(Export > Create new worksheet > in a new workbook) or CSV, all into one folder. File names do not matter.
+
+| Report | Where | Settings |
+|---|---|---|
+| Account Listing | Reports > List > Account Listing | as it is |
+| Journal | Reports > Accountant & Taxes > Journal | Dates: From empty (all years) or the first day you want, To the last trial balance date |
+| Trial Balance | Reports > Accountant & Taxes > Trial Balance | one per date to check against, e.g. the last year end and the To date |
+
+```
+python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>"            # dry run: loads, ties out, undoes it
+python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>" --write    # saves, only if every trial balance ties
+```
+
+- A Journal from the first transaction builds the book from zero. A Journal that starts later takes the latest
+  trial balance before it as opening balances. Every trial balance is a tie-out date.
+- Running again with the same `--book` posts only transactions not yet posted (QuickBooks' Trans #).
+- The Account Listing leaves out inactive accounts. When the Journal uses one, the dry run says so; give its type
+  with `--account-type "Name=Bank"` (a sub-account takes its parent's type). It comes across inactive.
+- Account numbers come across when QuickBooks shows them (Edit > Preferences > Accounting > Use account numbers).
+  Classes come across when the Journal has a Class column (Customize Report > Columns).
+- Not in these reports, so not imported: which payment paid which invoice, cleared and reconciled marks
+  (set a reconciliation baseline per bank account before the first reconciliation), attachments, items.
+- Excel files need `openpyxl` (in `requirements-dev.txt`); CSV needs nothing. Transactions of zero are left out.
 
 ## Monthly statement package
 

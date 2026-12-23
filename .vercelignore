@@ -39,5 +39,6 @@ CLAUDE.md
 ledger/__main__.py
 ledger/demo.py
 ledger/qbo.py
+ledger/qbdexport.py
 ledger/importer.py
 ledger/web/README.md
