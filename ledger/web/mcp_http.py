@@ -105,6 +105,7 @@ class Endpoint:
         if isinstance(answer, Response):
             await answer(scope, receive, send)
             return
+        answer["base_url"] = self.settings.base_url     # for links a tool hands back (statement_package's download_url)
         mark = server._caller.set(answer)
         try:
             # A manager per request: its task group is this request's own, opened here and closed here.

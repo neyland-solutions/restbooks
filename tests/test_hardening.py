@@ -107,6 +107,8 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                 assert answer.status_code == (200 if method in ("GET", "HEAD") else 405), (method, path, answer.status_code)
             elif path in ("/oauth/register", "/oauth/token", "/oauth/revoke"):     # posted by programs; nothing here without a code or token
                 assert answer.status_code in ((200, 400, 401) if method == "POST" else (405,)), (method, path, answer.status_code)
+            elif path == "/download/{token}":   # a tool's one-time link: the link is the key; a made-up one finds nothing
+                assert answer.status_code == (404 if method in ("GET", "HEAD") else 405) and b"%PDF" not in answer.content, (method, path)
             elif path in ("/oauth/authorize", "/oauth/allow"):  # signed-in routes: to the sign-in page, or refused
                 if method in ("GET", "HEAD"):
                     assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next="), (method, path)
