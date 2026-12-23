@@ -579,7 +579,8 @@ def test_upkeep_route(conn, site):
     done = site["new_browser"]().get(auth.UPKEEP_PATH, headers={**go, "host": "qb-clone-made-up.vercel.invalid"})   # whatever name the scheduler calls by
     assert done.status_code == 200 and done.headers["cache-control"] == "no-store"
     assert done.json() == {"ran": True, "done": {"sessions": 1, "signin_tokens": 1, "signin_codes": 0, "signin_pending": 0, "signin_counters": 1,
-                                                 "oauth_codes": 0, "oauth_tokens": 0, "oauth_clients": 0}}
+                                                 "oauth_codes": 0, "oauth_tokens": 0, "oauth_clients": 0,
+                                                 "bank_feeds": {"ran": False, "why": "bank feeds are not set up"}}}
     assert sessions(conn, a) == 1 and b.get("/api/books").status_code == 200        # the live session is untouched
     assert site["new_browser"]().get("/internal/anything-else").status_code == 303   # nothing else under /internal is open
     # Without the secret set, the route does not exist.

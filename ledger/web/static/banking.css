@@ -217,3 +217,11 @@
   .bt-cards, .bt-pick, .bt-batch, .bt-seg-mini, .bt-rowact, .fm-filters, .fm-resolve, .full-foot-slot { display: none; }
   .bt-grid { min-width: 0; }
 }
+
+/* Bank connections (pages/bankfeeds.js) */
+.bf { display: flex; flex-direction: column; gap: 14px; }
+.bf-link, .bf-acct { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.bf-link .grow, .bf-acct .grow { flex: 1; }
+.bf-acct .field { margin: 0; min-width: 220px; }
+.bf-status { margin-bottom: 6px; }
+.bf-warn { color: var(--warn); margin: 6px 0; }

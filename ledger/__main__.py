@@ -233,6 +233,10 @@ def main(argv):
     p.add_argument("--name", help="the agent's name (create, revoke)")
     p.add_argument("--token-file", metavar="PATH", help="create: write the token to this new file, readable by you only, and print the path, not the token")
     sub.add_parser("upkeep")
+    p = sub.add_parser("feeds", help="bank feeds (Plaid)")
+    p.add_argument("action", choices=("new-key", "links", "sync"),
+                   help="new-key: print a new LEDGER_FEED_KEY to keep with the other secrets; links: save the bank links people "
+                        "have finished; sync: that, then pull every active bank feed")
     p = sub.add_parser("setup", help="first run on a new database: schema, the firm and its first staff member")
     p.add_argument("--firm", required=True, help="the firm's name, as the screens show it")
     p.add_argument("--name", required=True, help="the first staff member's name")
@@ -250,6 +254,10 @@ def main(argv):
         return _qbo(a)
     if a.cmd == "agent" and a.action != "list" and not a.name:
         ap.error("agent create and agent revoke need --name")
+    if a.cmd == "feeds" and a.action == "new-key":
+        from . import feeds
+        print(feeds.new_key())
+        return 0
     conn = db.connect()
     if a.cmd in ("staff", "agent", "upkeep"):
         try:
@@ -257,6 +265,13 @@ def main(argv):
         except CommandError as e:
             print(e)
             return 1
+    if a.cmd == "feeds":
+        from . import feeds
+        out = feeds.collect_all(conn) if a.action == "links" else feeds.sync_all(conn)
+        print(f"Bank feeds: {out['why']}." if not out["ran"] else
+              f"Bank feeds: {out['linked']} bank(s) newly linked, {out['errors']} error(s)." if a.action == "links" else
+              f"Bank feeds: {out['linked']} bank(s) newly linked, {out['books']} book(s) synced, {out['added']} new line(s), {out['errors']} error(s).")
+        return 0
     if a.cmd == "setup":
         try:
             return _setup(a, conn)

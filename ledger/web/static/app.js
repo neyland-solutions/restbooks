@@ -35,6 +35,7 @@ const ROUTES = [
   { path: 'dashboard', page: 'dashboard.js', nav: 'overview' },       // the old address of the client overview
   { path: 'banking', page: 'banking.js', nav: 'banking' },
   { path: 'banking/match', page: 'bankmatch.js', nav: 'banking' },
+  { path: 'banking/feeds', page: 'bankfeeds.js', nav: 'banking' },
   { path: 'rules', page: 'rules.js', nav: 'rules' },
   { path: 'accounts', page: 'accounts.js', nav: 'accounts' },
   { path: 'register', page: 'register.js', nav: 'accounts' },

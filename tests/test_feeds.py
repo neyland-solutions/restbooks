@@ -1,0 +1,443 @@
+"""Bank feeds (ledger/feeds.py) against a fake Plaid. Made-up banks, accounts and transactions only."""
+import uuid
+
+import pytest
+
+from ledger import audit, bank, feeds
+from ledger.errors import CommandError
+
+
+class FakePlaid:
+    """Answers the Plaid calls feeds makes from what a test set up. calls keeps (path, body) of each."""
+    client_name = "RestBooks"
+
+    def __init__(self):
+        self.calls, self.sessions, self.pages, self.fail = [], [], [], {}
+        self.accounts = [
+            {"account_id": "acc-chk", "name": "Plaid Checking", "mask": "0000", "type": "depository", "subtype": "checking",
+             "balances": {"current": 1234.56}},
+            {"account_id": "acc-card", "name": "Plaid Credit Card", "mask": "3333", "type": "credit", "subtype": "credit card",
+             "balances": {"current": 410.0}},
+        ]
+        self.n = 0
+        self.tag = uuid.uuid4().hex[:8]     # tests share one database: ids must not repeat between them
+
+    def call(self, path, body):
+        self.calls.append((path, body))
+        if path in self.fail:
+            err = self.fail[path]
+            if isinstance(err, list):
+                if not err:
+                    del self.fail[path]
+                else:
+                    raise err.pop(0)
+            else:
+                raise err
+        if path == "/link/token/create":
+            self.n += 1
+            return {"link_token": f"link-sandbox-{self.tag}-{self.n}", "hosted_link_url": f"https://hosted.plaid.example/{self.n}",
+                    "expiration": "2099-01-01T00:00:00Z"}
+        if path == "/link/token/get":
+            return {"link_sessions": self.sessions}
+        if path == "/item/public_token/exchange":
+            return {"access_token": "access-sandbox-secret-token", "item_id": f"item-{self.tag}"}
+        if path == "/accounts/get":
+            return {"accounts": self.accounts}
+        if path == "/transactions/sync":
+            page = self.pages.pop(0) if self.pages else {}
+            return {"added": [], "modified": [], "removed": [], "has_more": False, "next_cursor": body.get("cursor") or "c0",
+                    "accounts": self.accounts, **page}
+        if path == "/item/remove":
+            return {"request_id": "r"}
+        raise AssertionError(path)
+
+
+def txn(tid, amount, day, account="acc-chk", **extra):
+    return {"transaction_id": tid, "account_id": account, "amount": amount, "date": day, "name": f"Made-up {tid}",
+            "original_description": f"MADE UP PAYEE {tid.upper()}", "pending": False, **extra}
+
+
+@pytest.fixture
+def plaid(monkeypatch):
+    fake = FakePlaid()
+    monkeypatch.setattr(feeds, "_provider", lambda: fake)
+    monkeypatch.setenv("LEDGER_FEED_KEY", feeds.new_key())
+    monkeypatch.setenv("PLAID_CLIENT_ID", "test-client")
+    monkeypatch.setenv("PLAID_" + "SECRET", "test-secret")
+    return fake
+
+
+def linked(conn, books, plaid):
+    """A book with a finished link: one connection, two bank accounts, none linked to the ledger yet."""
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    plaid.sessions = [{"results": {"item_add_results": [{"public_token": "public-sandbox-1", "institution": {"name": "First Platypus Bank"},
+                                                         "accounts": plaid.accounts}]}}]
+    feeds.check_links(conn, firm, b, actor)
+    return {a["mask"]: a["id"] for a in feeds.list_feeds(conn, firm, b)["feeds"][0]["accounts"]}
+
+
+def test_a_token_is_sealed_and_only_the_same_key_opens_it(monkeypatch):
+    monkeypatch.setenv("LEDGER_FEED_KEY", feeds.new_key())
+    blob = feeds.seal("access-sandbox-abc")
+    assert b"access-sandbox-abc" not in blob
+    assert feeds.unseal(blob) == "access-sandbox-abc"
+    monkeypatch.setenv("LEDGER_FEED_KEY", feeds.new_key())
+    with pytest.raises(CommandError, match="cannot be read"):
+        feeds.unseal(blob)
+    monkeypatch.setenv("LEDGER_FEED_KEY", "too-short")
+    with pytest.raises(CommandError, match="32 random bytes"):
+        feeds.seal("x")
+
+
+def test_without_keys_a_link_is_refused_and_names_what_is_missing(conn, books, monkeypatch):
+    for n in ("PLAID_CLIENT_ID", "PLAID_" + "SECRET", "LEDGER_FEED_KEY"):
+        monkeypatch.delenv(n, raising=False)
+    firm, b, actor = books
+    with pytest.raises(CommandError, match="PLAID_CLIENT_ID"):
+        feeds.start_link(conn, firm, b, actor)
+    assert feeds.list_feeds(conn, firm, b)["set_up"] is False
+
+
+def test_a_hosted_link_is_saved_and_listed(conn, books, plaid):
+    firm, b, actor = books
+    out = feeds.start_link(conn, firm, b, actor)
+    assert out["url"] == "https://hosted.plaid.example/1"
+    body = plaid.calls[0][1]
+    assert body["hosted_link"] == {"url_lifetime_seconds": 7 * 86400} and "webhook" not in body     # no public address here
+    assert body["products"] == ["transactions"] and body["user"]["client_user_id"] == str(b)
+    assert [l["url"] for l in feeds.list_feeds(conn, firm, b)["open_links"]] == [out["url"]]
+
+
+def test_a_dry_run_check_never_spends_the_one_time_token(conn, books, plaid):
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
+    plaid.sessions = [{"results": {"item_add_results": [{"public_token": "public-1", "accounts": plaid.accounts}]}}]
+    out = feeds.check_links(conn, firm, b, actor, dry_run=True)
+    assert out["linked"][0]["accounts"] == 2
+    assert not any(p == "/item/public_token/exchange" for p, _ in plaid.calls)
+    assert feeds.list_feeds(conn, firm, b)["feeds"] == []
+
+
+def test_a_finished_link_saves_the_connection_with_the_token_encrypted(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    assert set(ids) == {"0000", "3333"}
+    f = feeds.list_feeds(conn, firm, b)
+    assert f["feeds"][0]["institution"] == "First Platypus Bank" and f["open_links"] == []
+    raw = conn.execute("select token_enc from bank_feed where book_id = %s", (b,)).fetchone()[0]
+    assert b"access-sandbox-secret-token" not in bytes(raw)
+    chk = next(a for a in f["feeds"][0]["accounts"] if a["mask"] == "0000")
+    assert chk["balance_cents"] == 123456 and chk["account_id"] is None
+
+
+def test_a_bank_account_feeds_only_a_ledger_account_of_its_kind(conn, books, plaid):
+    firm, b, actor = books
+    plaid.accounts.append({"account_id": "acc-sav", "name": "Plaid Saving", "mask": "1111", "type": "depository", "subtype": "savings"})
+    ids = linked(conn, books, plaid)
+    with pytest.raises(CommandError, match="Choose a Credit Card account"):
+        feeds.link_account(conn, firm, b, actor, ids["3333"], "Checking")
+    with pytest.raises(CommandError, match="Bank or Credit Card"):
+        feeds.link_account(conn, firm, b, actor, ids["0000"], "Supplies")
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    with pytest.raises(CommandError, match="already has a bank feed"):
+        feeds.link_account(conn, firm, b, actor, ids["1111"], "Checking")
+
+
+def test_the_start_date_defaults_to_the_day_after_the_newest_line_already_in(conn, books, plaid):
+    firm, b, actor = books
+    bank.import_lines(conn, firm, b, actor, "Checking", [{"date": "2026-11-30", "amount": "-10.00", "description": "From a statement"}],
+                      source="statement.pdf")
+    ids = linked(conn, books, plaid)
+    assert str(feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")["start_date"]) == "2026-12-01"
+
+
+def test_sync_brings_settled_lines_in_with_the_sign_from_the_accounts_side(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking", start_date="2026-12-01")
+    feeds.link_account(conn, firm, b, actor, ids["3333"], "Card", start_date="2026-12-01")
+    plaid.pages = [{"added": [txn("t1", 84.17, "2026-12-03"), txn("t2", -1500.00, "2026-12-04"),
+                              txn("t3", 12.00, "2026-12-05", pending=True), txn("t4", 9.99, "2026-11-20"),
+                              txn("t5", 45.10, "2026-12-06", account="acc-card")],
+                    "has_more": True, "next_cursor": "c1"},
+                   {"added": [txn("t6", 20.00, "2026-12-07", check_number="1001")], "next_cursor": "c2"}]
+    out = feeds.sync(conn, firm, b, actor)["feeds"][0]
+    assert out["status"] == "active" and out["pending_skipped"] == 1 and out["before_start_date"] == 1
+    assert sorted((i["account"], i["added"]) for i in out["imported"]) == [("Card", 1), ("Checking", 3)]
+    lines = {r["description"]: r for r in audit.rows(conn, "select description, amount_cents, check_number from bank_line where book_id = %s", (b,))}
+    assert lines["MADE UP PAYEE T1"]["amount_cents"] == -8417           # money out
+    assert lines["MADE UP PAYEE T2"]["amount_cents"] == 150000          # money in
+    assert lines["MADE UP PAYEE T5"]["amount_cents"] == -4510           # a card charge
+    assert lines["MADE UP PAYEE T6"]["check_number"] == "1001"
+    assert conn.execute("select cursor from bank_feed where book_id = %s", (b,)).fetchone()[0] == "c2"
+    assert plaid.calls[-1][1]["cursor"] == "c1"
+
+
+def test_syncing_again_never_imports_a_line_twice(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03")]}, {"added": [txn("t1", 5.00, "2026-12-03")]}]
+    feeds.sync(conn, firm, b, actor)
+    again = feeds.sync(conn, firm, b, actor)["feeds"][0]["imported"]
+    assert again == [{"account": "Checking", "added": 0, "already_imported": 1}]
+
+
+def test_an_account_linked_later_gets_its_history_from_the_start(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03")], "next_cursor": "c1"}]
+    assert feeds.sync(conn, firm, b, actor)["feeds"][0]["not_linked"] == 1
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03")], "next_cursor": "c9"}]
+    out = feeds.sync(conn, firm, b, actor)["feeds"][0]
+    assert "cursor" not in plaid.calls[-1][1]
+    assert out["imported"][0]["added"] == 1
+
+
+def test_a_withdrawn_or_changed_line_is_handled_or_flagged(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03"), txn("t2", 7.00, "2026-12-03"), txn("t3", 9.00, "2026-12-03")]}]
+    feeds.sync(conn, firm, b, actor)
+    t3 = conn.execute("select id from bank_line where dedupe_key = 'fitid:plaid:t3' and book_id = %s", (b,)).fetchone()[0]
+    bank.exclude_line(conn, firm, b, actor, t3, "Made-up reason")
+    t2 = conn.execute("select id from bank_line where dedupe_key = 'fitid:plaid:t2' and book_id = %s", (b,)).fetchone()[0]
+    bank.post_lines(conn, firm, b, actor, [{"line_id": t2, "account": "Supplies"}])
+    plaid.pages = [{"modified": [txn("t1", 6.00, "2026-12-04"), txn("t2", 8.00, "2026-12-03")],
+                    "removed": [{"transaction_id": "t3", "account_id": "acc-chk"}, {"transaction_id": "t2", "account_id": "acc-chk"}]}]
+    out = feeds.sync(conn, firm, b, actor)["feeds"][0]
+    t1 = audit.one(conn, "select amount_cents, txn_date, status from bank_line where dedupe_key = 'fitid:plaid:t1' and book_id = %s", (b,))
+    assert t1["amount_cents"] == -600 and str(t1["txn_date"]) == "2026-12-04" and t1["status"] == "new"
+    assert sorted(x["why"].split(" after")[0] for x in out["look_at"]) == ["The bank changed this line", "The bank withdrew this transaction"]
+
+
+def test_a_new_line_the_bank_withdraws_is_excluded(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03")]}, {"removed": [{"transaction_id": "t1"}]}]
+    feeds.sync(conn, firm, b, actor)
+    feeds.sync(conn, firm, b, actor)
+    assert conn.execute("select status from bank_line where dedupe_key = 'fitid:plaid:t1' and book_id = %s", (b,)).fetchone()[0] == "excluded"
+
+
+def test_a_bank_that_needs_a_new_login_is_marked_and_nothing_is_lost(conn, books, plaid):
+    firm, b, actor = books
+    linked(conn, books, plaid)
+    plaid.fail["/transactions/sync"] = feeds.FeedError("Plaid refused: log in again (ITEM_LOGIN_REQUIRED)", "ITEM_LOGIN_REQUIRED")
+    out = feeds.sync(conn, firm, b, actor)["feeds"][0]
+    assert out["status"] == "needs_attention" and "log in again" in out["error"]
+    assert feeds.list_feeds(conn, firm, b)["feeds"][0]["status"] == "needs_attention"
+
+
+def test_a_change_mid_sync_starts_the_pages_over(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.fail["/transactions/sync"] = [feeds.FeedError("changed", "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION")]
+    plaid.pages = [{"added": [txn("t1", 5.00, "2026-12-03")]}]
+    assert feeds.sync(conn, firm, b, actor)["feeds"][0]["imported"][0]["added"] == 1
+
+
+def test_removing_a_connection_tells_plaid_and_wipes_the_token(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    feed = feeds.list_feeds(conn, firm, b)["feeds"][0]["id"]
+    feeds.remove_feed(conn, firm, b, actor, feed)
+    assert plaid.calls[-1] == ("/item/remove", {"access_token": "access-sandbox-secret-token"})
+    row = conn.execute("select status, octet_length(token_enc) from bank_feed where id = %s", (feed,)).fetchone()
+    assert row == ("removed", 0)
+    assert feeds.list_feeds(conn, firm, b)["feeds"] == []
+
+
+def test_a_connection_cannot_be_reached_from_another_book(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    from ledger import commands as cmd
+    other = cmd.create_book(conn, firm, actor, "Other Made-up Book")
+    cmd.add_account(conn, firm, other, actor, "Checking", "Bank")
+    with pytest.raises(CommandError, match="not one of this book"):
+        feeds.link_account(conn, firm, other, actor, ids["0000"], "Checking")
+
+
+def test_the_daily_pass_syncs_as_the_bank_feed_actor(conn, books, plaid):
+    firm, b, actor = books
+    ids = linked(conn, books, plaid)
+    feeds.link_account(conn, firm, b, actor, ids["0000"], "Checking")
+    plaid.pages = [{"added": [txn("t-daily", 5.00, "2026-12-03")]}]
+    out = feeds.sync_all(conn)
+    assert out["ran"] and out["added"] >= 1
+    who = conn.execute("select a.name, a.kind from import_batch i join actor a on a.id = i.created_by where i.book_id = %s "
+                       "and i.format = 'plaid'", (b,)).fetchone()
+    assert who == ("Bank feed", "system")
+
+
+# ---- finished links are collected without anybody asking
+
+def finish(plaid, token="public-hook"):
+    plaid.sessions = [{"results": {"item_add_results": [{"public_token": token, "institution": {"name": "First Platypus Bank"},
+                                                         "accounts": plaid.accounts}]}}]
+
+
+def link_token(conn, b):
+    return conn.execute("select link_token from bank_feed_link where book_id = %s", (b,)).fetchone()[0]
+
+
+def notice(token, **over):
+    return {"webhook_type": "LINK", "webhook_code": "SESSION_FINISHED", "status": "success", "link_token": token,
+            "public_tokens": ["public-from-the-notice"], "environment": "sandbox", **over}
+
+
+def traded(plaid):
+    return [body["public_token"] for path, body in plaid.calls if path == "/item/public_token/exchange"]
+
+
+def test_plaid_is_told_where_to_report_only_when_the_site_is_public(conn, books, plaid, monkeypatch):
+    firm, b, actor = books
+    monkeypatch.setenv("LEDGER_BASE_URL", "https://books.made-up.invalid/")
+    feeds.start_link(conn, firm, b, actor)
+    assert plaid.calls[-1][1]["webhook"] == "https://books.made-up.invalid/plaid/webhook"
+    monkeypatch.setenv("LEDGER_BASE_URL", "http://localhost:8080")
+    feeds.start_link(conn, firm, b, actor)
+    assert "webhook" not in plaid.calls[-1][1]
+
+
+def test_plaids_notice_saves_the_bank_once_and_nothing_in_it_is_believed(conn, books, plaid):
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    token = link_token(conn, b)
+    asked = len(plaid.calls)
+    for other in (notice("link-sandbox-unknown"), notice(token, webhook_code="EVENTS"), notice(None), notice(["x"]), notice("a\0b"), [], None):
+        assert feeds.collect_notice(conn, other) is True
+    assert len(plaid.calls) == asked                                # not an open link of ours: Plaid is not even asked
+    assert feeds.collect_notice(conn, notice(token)) is False       # Plaid has no result yet: it should send it again
+    assert feeds.collect_notice(conn, notice(token, status="exited")) is True
+    assert feeds.list_feeds(conn, firm, b)["feeds"] == [] and traded(plaid) == []
+    finish(plaid)
+    assert feeds.collect_notice(conn, notice(token)) is True
+    assert feeds.collect_notice(conn, notice(token)) is True        # sent twice
+    assert traded(plaid) == ["public-hook"]                         # once, and Plaid's own answer, not the notice's
+    f = feeds.list_feeds(conn, firm, b)
+    assert len(f["feeds"]) == 1 and f["open_links"] == []
+    who = conn.execute("select a.name, a.kind from bank_feed f join actor a on a.id = f.created_by where f.book_id = %s", (b,)).fetchone()
+    assert who == ("Bank feed", "system")
+
+
+def test_a_notice_that_fails_at_plaid_is_wanted_again(conn, books, plaid):
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    finish(plaid)
+    plaid.fail["/link/token/get"] = feeds.FeedError("Plaid could not be reached.")
+    assert feeds.collect_notice(conn, notice(link_token(conn, b))) is False
+    del plaid.fail["/link/token/get"]
+    assert feeds.collect_notice(conn, notice(link_token(conn, b))) is True
+    assert len(feeds.list_feeds(conn, firm, b)["feeds"]) == 1
+
+
+def test_a_link_another_request_is_saving_is_left_to_it(conn, books, plaid):
+    from ledger import db
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    finish(plaid)
+    with db.connect() as other, other.transaction():
+        other.execute("select 1 from bank_feed_link where book_id = %s for update", (b,))
+        out = feeds.check_links(conn, firm, b, actor)
+        assert out["linked"] == [] and out["waiting"] == 0 and traded(plaid) == []
+    assert len(feeds.check_links(conn, firm, b, actor)["linked"]) == 1
+
+
+def test_a_link_finished_days_later_is_still_found_and_a_dead_one_holds_up_nothing(conn, books, plaid):
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    conn.execute("update bank_feed_link set created_at = now() - interval '6 days', expires_at = now() + interval '1 day' where book_id = %s", (b,))
+    plaid.fail["/link/token/get"] = feeds.FeedError("ran out (INVALID_LINK_TOKEN)", "INVALID_LINK_TOKEN")
+    assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
+    del plaid.fail["/link/token/get"]
+    finish(plaid)
+    assert len(feeds.check_links(conn, firm, b, actor)["linked"]) == 1
+
+
+def test_the_daily_pass_collects_a_finished_link_nobody_checked(conn, books, plaid):
+    firm, b, actor = books
+    conn.execute("update bank_feed_link set finished_at = now() where finished_at is null")     # left open by other tests
+    feeds.start_link(conn, firm, b, actor)
+    finish(plaid)
+    assert feeds.sync_all(conn)["linked"] == 1
+    assert len(feeds.list_feeds(conn, firm, b)["feeds"]) == 1
+
+
+def test_the_hosted_site_takes_plaids_notice_without_a_session(conn, books, plaid):
+    from starlette.testclient import TestClient
+    from ledger import db
+    from ledger.web.app import create_app
+    from test_signin import SITE, settings
+    firm, b, actor = books
+    feeds.start_link(conn, firm, b, actor)
+    token = link_token(conn, b)
+    db.close_pool()
+    try:
+        http = TestClient(create_app(settings=settings()), base_url=SITE, follow_redirects=False)
+        assert http.post(feeds.WEBHOOK_PATH, json=notice(token)).status_code == 503         # not there yet: Plaid sends it again
+        finish(plaid)
+        known, unknown = (http.post(feeds.WEBHOOK_PATH, json=notice(t)) for t in (token, "link-sandbox-unknown"))
+        assert known.status_code == unknown.status_code == 200 and known.json() == unknown.json()       # no hint
+        assert http.post(feeds.WEBHOOK_PATH, content=b"not json").status_code == 400
+        assert http.post(feeds.WEBHOOK_PATH, content=b"x" * 70000).status_code == 413
+        assert http.get(feeds.WEBHOOK_PATH).status_code == 405
+        assert http.post(feeds.WEBHOOK_PATH, json={"webhook_type": "TRANSACTIONS", "webhook_code": "SYNC_UPDATES_AVAILABLE"}).status_code == 200
+    finally:
+        db.close_pool()
+    assert len(feeds.list_feeds(conn, firm, b)["feeds"]) == 1
+
+
+# ---- the screens and the agent tools
+
+def test_the_screens_connect_link_and_sync_a_bank(conn, books, plaid):
+    from starlette.testclient import TestClient
+    from ledger.web.app import create_app
+    firm, b, actor = books
+    base = "http://127.0.0.1:8765"
+    name = conn.execute("select name from firm where id = %s", (firm,)).fetchone()[0]
+    client = TestClient(create_app(conn, firm=name, staff="Web Tester"), base_url=base)
+    ok = {"X-Ledger-Token": client.get("/api/session").json()["token"], "Origin": base}
+    root = f"/api/books/{b}/bank/feeds"
+
+    dry = client.post(f"{root}/link", json={}, headers=ok).json()           # dry run by default: Plaid is not asked
+    assert dry["dry_run"] and not any(p == "/link/token/create" for p, _ in plaid.calls)
+    url = client.post(f"{root}/link", json={"dry_run": False}, headers=ok).json()["result"]["url"]
+    assert client.get(root).json()["open_links"][0]["url"] == url
+    plaid.sessions = [{"results": {"item_add_results": [{"public_token": "public-web", "accounts": plaid.accounts}]}}]
+    assert client.post(f"{root}/check", json={"dry_run": False}, headers=ok).json()["result"]["linked"]
+    fa = next(a for a in client.get(root).json()["feeds"][0]["accounts"] if a["mask"] == "0000")
+    r = client.post(f"{root}/accounts/{fa['id']}/link", json={"account": "Checking", "start_date": "2026-12-01", "dry_run": False}, headers=ok)
+    assert r.json()["result"]["account"] == "Checking"
+    plaid.pages = [{"added": [txn("w1", 30.00, "2026-12-02")]}]
+    out = client.post(f"{root}/sync", json={"dry_run": False}, headers=ok).json()["result"]["feeds"][0]
+    assert out["imported"] == [{"account": "Checking", "added": 1, "already_imported": 0}]
+    feed = client.get(root).json()["feeds"][0]["id"]
+    assert client.post(f"{root}/{feed}/remove", json={}, headers=ok).json()["dry_run"]
+    assert not any(p == "/item/remove" for p, _ in plaid.calls)
+    assert client.post(f"{root}/{feed}/remove", json={"dry_run": False}, headers=ok).json()["result"]["removed"]
+
+
+def test_the_feed_tools_are_offered_and_say_when_plaid_is_not_set_up(conn):
+    import os
+    from test_server import _session
+    from ledger import commands as cmd, db
+    firm_id = cmd.create_firm(conn, "Feed Tool Firm")
+    staff = cmd.add_actor(conn, firm_id, "staff", "Preparer")
+    cmd.create_book(conn, firm_id, staff, "Quokka Cafe LLC")
+    env = {**os.environ, "LEDGER_DATABASE_URL": db.url(), "LEDGER_FIRM": "Feed Tool Firm", "LEDGER_AGENT": "Test Agent"}
+    for unset in ("PLAID_CLIENT_ID", "PLAID_" + "SECRET", "LEDGER_FEED_KEY"):
+        env.pop(unset, None)
+    names, out = _session(env, [("list_bank_feeds", {"book": "Quokka"}), ("start_bank_link", {"book": "Quokka"})])
+    assert {"list_bank_feeds", "start_bank_link", "check_bank_links", "link_bank_feed_account", "unlink_bank_feed_account",
+            "sync_bank_feeds", "remove_bank_feed"} <= set(names)
+    (e1, listed), (e2, refused) = out
+    assert not e1 and listed["set_up"] is False and listed["feeds"] == []
+    assert e2 and "PLAID_CLIENT_ID" in refused

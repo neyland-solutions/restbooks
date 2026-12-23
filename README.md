@@ -18,6 +18,7 @@ bank and card activity, code it, post journal entries, reconcile, and produce st
 | `ledger/qbo.py` | QuickBooks Online extractor: API -> import bundle (chart, classes, names, opening, Journal report, month-end trial balances), read-only |
 | `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
 | `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
+| `ledger/feeds.py` | Bank feeds through Plaid: hosted link, saved connection (token encrypted), link a bank account to a ledger account from a date, sync settled transactions into the bank inbox, daily pass |
 | `ledger/recon.py` | Reconciliation: baseline for converted accounts, start (auto-clears what the bank feed proves), edit the statement date or balance, clear, status with hints, finish at zero difference, undo, kept reports |
 | `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class and provider summary |
 | `ledger/server.py` | Agent tool server (MCP, stdio): 22 reads, 28 writes, every write with dry run (default on) |
@@ -96,6 +97,40 @@ LEDGER_FIRM="<firm>" LEDGER_AGENT="<agent>" .venv\Scripts\python.exe -m ledger.s
 4. A posted line's category, payee, class, memo or split is changed in place with `recategorize_bank_line`: the entry
    is voided, the corrected one posted linked to it, and the line points at the new entry. What is not given stays as
    it was. Refused in a closed period, when the entry is cleared in a reconciliation, or another bank line is matched to it.
+
+## Bank feeds (Plaid)
+
+A book's bank and card accounts can be connected through [Plaid](https://plaid.com) so their activity arrives in the
+bank inbox by itself, every day. Lines from a feed go through the same import as a file, so rules, suggestions,
+matching and review are unchanged.
+
+Each firm that runs RestBooks brings its own Plaid account: sign up at Plaid, start in Sandbox (free, made-up
+banks), and apply for Production when ready. Set `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` and
+`LEDGER_FEED_KEY` (see Settings). Make the key with `python -m ledger feeds new-key` and keep it with the other
+secrets: it encrypts the stored bank connections, and losing it means every bank must be linked again.
+
+1. **Connect a bank** (Bank transactions > Bank connections, or `start_bank_link`) makes a Plaid hosted link. Open
+   it yourself or send it to the client: the bank login happens on Plaid's page, never in RestBooks. The link
+   stays open for seven days.
+2. When the person finishes, the connection is saved and the bank's accounts are listed. A hosted site (an https
+   `LEDGER_BASE_URL`) does this by itself: Plaid calls `POST /plaid/webhook` and the site then asks Plaid what was
+   linked. **Check for finished links** (`check_bank_links`) does it by hand. Plaid keeps a finished link for six
+   hours only, so an install Plaid cannot reach should run `python -m ledger feeds links` every hour.
+3. **Link** each bank account to its ledger Bank or Credit Card account from a start date
+   (`link_bank_feed_account`). Choose the date so lines already imported from statements are not brought in twice;
+   left blank it is the day after the newest line already in that account, or the day after the closed period.
+4. **Sync** (`sync_bank_feeds`, or the daily upkeep call) pulls settled transactions; pending ones arrive once they
+   post. A line the bank withdraws is excluded while still open; one the bank changes or withdraws after it was
+   decided is listed under `look_at` for a person. A bank that needs the client to log in again shows
+   **Needs attention**: remove it and send a new link.
+5. **Remove** (`remove_bank_feed`) ends the connection at Plaid, which also stops Plaid's billing for it.
+
+In Plaid's dashboard, set **Customize > Link > Account Select** to **Multi select** so the person chooses which
+accounts to share. With **Require all** they must share every account at that bank.
+
+`python scripts/plaid_sandbox.py api` tries the feeds against Plaid's Sandbox with a throwaway database.
+
+Copying a book (`copy-book`) never copies its bank connections.
 
 ## QuickBooks Online import
 
@@ -222,6 +257,10 @@ opens no database.
 | `LEDGER_SESSION_IDLE_MINUTES` | optional | no | A session unused this long ends. Default 60. |
 | `LEDGER_PROXY_HOPS` | optional | no | Proxies in front of the app, for the rate limit's client address. Default 1 on Vercel, 0 elsewhere. Leave unset. |
 | `LEDGER_DB_POOL_MAX` / `_MIN` / `_IDLE_SECONDS` | optional | no | Pool size and idle time per copy of the app. Defaults 5, 0 and 60 hosted. |
+| `PLAID_CLIENT_ID` / `PLAID_SECRET` | for bank feeds | secret: yes | The firm's own Plaid keys. Without them Bank connections says feeds are not set up. |
+| `PLAID_ENV` | for bank feeds | no | `sandbox` (default) or `production`. |
+| `PLAID_CLIENT_NAME` | optional | no | The name Plaid's page shows the person linking. Default RestBooks. |
+| `LEDGER_FEED_KEY` | for bank feeds | yes | 32 random bytes, base64 (`python -m ledger feeds new-key`). Encrypts bank connections in the database. |
 | `VERCEL` | set by Vercel | no | Never set it by hand. |
 
 Local settings are unchanged: `LEDGER_DEV_HOME`, `LEDGER_FIRM`, `LEDGER_STAFF`, `LEDGER_AGENT`, `LEDGER_OUTPUT_DIR`.
@@ -306,7 +345,8 @@ a consent page ("Claude wants to use RestBooks as you"). After Allow, Claude act
 `Authorization: Bearer <CRON_SECRET>`. One pass deletes sessions that ran out, used sign-in tokens past their
 expiry and old rate limit counters, under an advisory lock so two passes never overlap. Nothing it clears
 matters for correctness (an expired session is refused whether or not its row is still there); it is tidying.
-By hand: `python -m ledger upkeep`.
+The same call then saves finished bank links nobody collected and syncs every active bank feed (each book in its own transaction; does nothing without Plaid keys).
+By hand: `python -m ledger upkeep`; bank feeds alone: `python -m ledger feeds sync`.
 
 ### What is uploaded
 

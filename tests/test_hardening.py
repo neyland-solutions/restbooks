@@ -101,6 +101,8 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                 assert answer.status_code == open_to_all[(method, path)], (method, path)
             elif path in ("/login", "/auth/neon", "/logout", "/internal/upkeep"):
                 assert answer.status_code in (400, 401, 405), (method, path, answer.status_code)     # no sign-in token, no secret, wrong method
+            elif path == "/plaid/webhook":      # closed while the server has no Plaid keys
+                assert answer.status_code == (404 if method == "POST" else 405), (method, path, answer.status_code)
             elif path == "/mcp":
                 assert answer.status_code == 401 and not answer.content, (method, path)
             elif path.startswith("/.well-known/"):      # a connector's public metadata: addresses, no book data

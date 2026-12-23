@@ -30,7 +30,7 @@ import psycopg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import bank, commands as cmd, db, forms, package, queries, recon, reports, rules
+from . import bank, commands as cmd, db, feeds, forms, package, queries, recon, reports, rules
 from .errors import CommandError
 
 mcp = MCPServer("restbooks", instructions=(
@@ -50,6 +50,9 @@ mcp = MCPServer("restbooks", instructions=(
     "decide them; post_suggested_bank_lines posts everything above a confidence; recategorize_bank_line changes the "
     "category, payee, class or memo of a line already posted, in place, keeping whatever it is not given (undo_bank_line "
     "sends it back to the inbox instead). Give every suggestion you make a reason. "
+    "Bank feeds (Plaid): start_bank_link makes a link a person opens to log in to their bank; check_bank_links saves the "
+    "connection; link_bank_feed_account sends each bank account to a ledger account from a start date; sync_bank_feeds "
+    "pulls new activity into the inbox (also daily); list_bank_feeds shows status; remove_bank_feed ends one. "
     "Bank rules (list_bank_rules, add_bank_rule, update_bank_rule, move_bank_rule, set_bank_rule_active, delete_bank_rule) only "
     "suggest a category for lines that match; they never post. "
     "Reconciliation: start_reconciliation (statement date and ending balance) clears what the bank feed proves; "
@@ -632,6 +635,73 @@ def import_bank_rows(book: str, account: str, rows: list[dict], source: str, sig
     source names where they came from. Same tie-out and de-duplication as import_bank_file."""
     return _write(bank.import_lines, dry_run, _book(book), account, rows, source=source, format="rows", sign=sign,
                   opening=opening or None, closing=closing or None)
+
+
+@mcp.tool()
+@refusing
+def list_bank_feeds(book: str) -> dict:
+    """The book's bank feed connections (Plaid): each bank, its status (active, needs_attention when the client must
+    log in again), when it last synced, and its accounts with the ledger account each feeds and from what date; also
+    links made but not finished. set_up is false when the server has no Plaid keys."""
+    return feeds.list_feeds(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def start_bank_link(book: str, dry_run: bool = True) -> dict:
+    """Make a Plaid hosted link to connect a bank to this book. A person opens the address (staff, or the client it is
+    sent to) and logs in to the bank on Plaid's page; nobody types a bank login into RestBooks. Then check_bank_links.
+    The link stays open for seven days. A hosted server normally saves a finished link by itself; elsewhere check
+    within six hours of the person finishing, or the bank must be linked again."""
+    firm_id, actor = _who()
+    if dry_run:
+        return feeds.start_link(_conn(), firm_id, _book(book), actor, dry_run=True, via=_via())
+    return _write(feeds.start_link, False, _book(book))
+
+
+@mcp.tool()
+@refusing
+def check_bank_links(book: str, dry_run: bool = True) -> dict:
+    """Finish the book's links that a person has completed at Plaid: saves each bank connection and lists its accounts.
+    A dry run only says what is waiting (Plaid's one-time token is spent by the real run)."""
+    firm_id, actor = _who()
+    return feeds.check_links(_conn(), firm_id, _book(book), actor, dry_run=dry_run, via=_via())
+
+
+@mcp.tool()
+@refusing
+def link_bank_feed_account(book: str, feed_account_id: str, account: str, start_date: str = "", dry_run: bool = True) -> dict:
+    """Send one bank account's activity (feed_account_id from list_bank_feeds) to a ledger Bank or Credit Card account,
+    from start_date on (YYYY-MM-DD). Without start_date: the day after the newest line already in that account's inbox,
+    else the day after the closed period. Choose it so lines from statements already imported are not brought in twice."""
+    return _write(feeds.link_account, dry_run, _book(book), feed_account_id, account, start_date=start_date or None)
+
+
+@mcp.tool()
+@refusing
+def unlink_bank_feed_account(book: str, feed_account_id: str, dry_run: bool = True) -> dict:
+    """Stop a bank account's activity going to its ledger account. Lines already in the inbox stay."""
+    return _write(feeds.unlink_account, dry_run, _book(book), feed_account_id)
+
+
+@mcp.tool()
+@refusing
+def sync_bank_feeds(book: str, feed_id: str = "", dry_run: bool = True) -> dict:
+    """Pull new activity from the book's bank feeds (or one) into the bank inbox, with suggestions. Settled transactions
+    only. look_at lists lines the bank changed or withdrew after they were decided. The host also runs this daily.
+    A dry run reads from Plaid and shows what would come in, saving nothing."""
+    return _write(feeds.sync, dry_run, _book(book), feed_id or None)
+
+
+@mcp.tool()
+@refusing
+def remove_bank_feed(book: str, feed_id: str, dry_run: bool = True) -> dict:
+    """End a bank connection at Plaid (stops Plaid billing for it) and wipe its token. Lines already in the inbox stay.
+    To connect the bank again, start a new link."""
+    firm_id, actor = _who()
+    if dry_run:
+        return feeds.remove_feed(_conn(), firm_id, _book(book), actor, feed_id, dry_run=True, via=_via())
+    return _write(feeds.remove_feed, False, _book(book), feed_id)
 
 
 @mcp.tool()

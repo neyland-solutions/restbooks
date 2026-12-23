@@ -1099,6 +1099,7 @@ export async function render(el, ctx) {
       { label: 'Upload from file', hint: 'CSV, QFX, OFX', onClick: upload },
       { label: 'Post all suggested', onClick: postAllSuggested },
       { label: 'Manage rules', href: href('rules') },
+      { label: 'Bank connections', hint: 'Connect a bank (Plaid)', href: href('banking/feeds') },
     ], { align: 'right' }); } }, icon('down', 16));
   add(el,
     h('nav', { class: 'bt-crumb no-print', 'aria-label': 'Breadcrumb' }, h('a', { href: href('overview') }, 'Accounting'), h('span', null, '/'), 'Bank transactions'),

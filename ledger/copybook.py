@@ -57,6 +57,9 @@ OTHER_TABLES = {"firm", "actor", "account_type", "schema_migration", "staff_sess
                 "signin_code", "signin_oidc_pending",
                 "agent_token", "oauth_client", "oauth_grant", "oauth_code", "oauth_token",   # access records: never copied
                 "firm_logo"}   # the firm's, not a book's
+# Tables that hold a book's rows but are never copied: a bank feed connection (and its links) stays with the book it
+# was made for, so two books never pull the same bank login. The copy starts with no feeds.
+NOT_COPIED = {"bank_feed", "bank_feed_account", "bank_feed_link"}
 # Tables outside the book that a book row may point at, and what happens to the reference.
 OUTSIDE = {"firm": "the target firm", "actor": "the same person in the target firm", "account_type": "kept as it is"}
 # Done after the others, one reconciliation at a time: a line is cleared only into an open reconciliation.
@@ -114,7 +117,9 @@ def plan(conn) -> dict:
             if t not in scope and ref in scope and ref != t and len(mine) == 1:
                 scope[t] = f"{mine[0]} in (select {theirs[0]} from {ref} where {scope[ref]})"
                 grew = True
-    unknown = sorted((set(scope) - BOOK_TABLES) | (cat["tables"] - set(scope) - OTHER_TABLES))
+    for t in NOT_COPIED & set(scope):
+        del scope[t]
+    unknown = sorted((set(scope) - BOOK_TABLES) | (cat["tables"] - set(scope) - OTHER_TABLES - NOT_COPIED))
     missing = sorted(BOOK_TABLES - set(scope))
     if unknown or missing:
         raise CommandError("This database has tables copy-book does not know how to treat"

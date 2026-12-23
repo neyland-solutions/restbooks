@@ -25,6 +25,7 @@ import hmac
 import html
 import ipaddress
 import json
+import logging
 import os
 import pathlib
 import secrets
@@ -35,7 +36,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
-from .. import db, signin, upkeep
+from .. import db, feeds, signin, upkeep
 from . import mail, neonauth
 from . import oidc as oidc_mod
 
@@ -45,9 +46,10 @@ MCP_PATH = "/mcp"                   # the agent tool server over HTTP (mcp_http.
 # Connectors (oauth_http.py): what a client reads and posts before it has a token. Programs, not pages: no session, no Origin.
 CONNECTOR_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + MCP_PATH,
                    "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke")
-MACHINE_PATHS = (MCP_PATH, "/oauth/register", "/oauth/token", "/oauth/revoke")    # posts that come from programs, not from pages
+MACHINE_PATHS = (MCP_PATH, "/oauth/register", "/oauth/token", "/oauth/revoke", feeds.WEBHOOK_PATH)    # posts that come from programs, not from pages
 OPEN_PATHS = ("/login", "/auth/neon", "/logout", UPKEEP_PATH, MCP_PATH,      # reachable without a session
-              "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback", *CONNECTOR_PATHS)
+              "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback",
+              feeds.WEBHOOK_PATH, *CONNECTOR_PATHS)
 OPEN_PREFIXES = ("/static/",)       # the sign-in page's script, stylesheet and icon; no book data is under /static
 NEON_NAMES = ("LEDGER_NEON_AUTH_URL", "LEDGER_BASE_URL")
 EMAIL_NAMES = ("LEDGER_SMTP_HOST", "LEDGER_SMTP_FROM", "LEDGER_SMTP_USER", "LEDGER_SMTP_PORT", "LEDGER_SMTP_SECURITY", "LEDGER_EMAIL_CODES_TO_LOG")
@@ -56,6 +58,7 @@ OPEN_HOW = "set up email codes (LEDGER_SMTP_HOST and LEDGER_SMTP_FROM) or OpenID
 HOW_TO_CONFIGURE = "Set LEDGER_BASE_URL, and " + OPEN_HOW + " or Neon Auth (LEDGER_NEON_AUTH_URL)"
 
 MAX_EXCHANGE_BYTES = 16384          # the most /auth/neon reads: one token and a path
+MAX_NOTICE_BYTES = 65536            # the most Plaid's webhook reads
 CRON_SECRET_LEAST = 16
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
@@ -557,12 +560,48 @@ def routes(settings: Settings, verifier: "neonauth.Verifier | None", provider: "
         found = [Route("/login", login_page, methods=["GET"]), Route("/auth/neon", neon_exchange, methods=["POST"]),
                  Route("/logout", logout, methods=["POST"])]
 
+    def take_notice(notice) -> bool:
+        with db.pooled() as c:
+            return feeds.collect_notice(c, notice)
+
+    async def plaid_webhook(request: Request):
+        """Plaid says a hosted link was finished. Anyone can post here, so nothing in it is trusted
+        (feeds.collect_notice), and the answer never says whether it named a link of ours. 503 makes Plaid send
+        it again, for up to a day."""
+        if feeds.configured():
+            return _json({"detail": "Not found."}, 404)
+        raw = b""
+        async for part in request.stream():
+            raw += part
+            if len(raw) > MAX_NOTICE_BYTES:
+                return _json({"detail": "Too large."}, 413)
+        try:
+            notice = json.loads(raw)
+        except (ValueError, RecursionError):
+            return _json({"detail": "Not JSON."}, 400)
+        if not isinstance(notice, dict) or notice.get("webhook_code") != "SESSION_FINISHED":
+            return _json({"ok": True})          # Plaid's other notices: the daily sync covers them; the database is not asked
+        if await run_in_threadpool(take_notice, notice):
+            return _json({"ok": True})
+        return _json({"detail": "Try again later."}, 503)
+
+    found.append(Route(feeds.WEBHOOK_PATH, plaid_webhook, methods=["POST"]))
+
     if settings.cron_secret:
-        expected = f"Bearer {settings.cron_secret}".encode()
+        expected =f"Bearer {settings.cron_secret}".encode()
 
         def one_pass():
             with db.pooled() as c:
-                return upkeep.run(c, settings.idle_minutes)
+                done = upkeep.run(c, settings.idle_minutes)
+                if done is not None:
+                    # Bank feeds ride on the same daily call: each book in its own transaction, after the tidying
+                    # is committed, so a bank that fails changes nothing above. Does nothing without Plaid keys.
+                    try:
+                        done = {**done, "bank_feeds": feeds.sync_all(c)}
+                    except Exception:
+                        logging.getLogger("ledger.feeds").exception("bank feed sync failed")
+                        done = {**done, "bank_feeds": {"ran": False, "why": "failed; see the server log"}}
+                return done
 
         async def run_upkeep(request: Request):
             """For a host that cannot keep a background task running (a function on Vercel): its scheduler
