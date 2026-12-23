@@ -1,6 +1,8 @@
-"""Session, books, adding a client, the firm client list, a client's home page, the dashboard (client overview),
+"""Session, the firm's logo, books, adding a client, the firm client list, a client's home page, the dashboard (client overview),
 classes, contacts, the audit log, closing the books."""
 from datetime import date, timedelta
+
+from starlette.responses import Response
 
 from ..core import get, post
 from ... import bank, commands as cmd, package, queries, recon, reports
@@ -13,8 +15,40 @@ routes = []
 def session(c):
     """Who the screens act as, and the token every write must send back in X-Ledger-Token."""
     # Hosted: the signed-in person, their firm and their session's write token. Local: the site's.
+    # logo: a version for /api/firm/logo (when it last changed), or None when the firm has none
+    logo = queries.firm_logo(c.conn, c.firm_id)
     return {"product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "token": c.token, "today": date.today(),
-            "data_home": c.site.data_home, "hosted": c.site.hosted}
+            "data_home": c.site.data_home, "hosted": c.site.hosted,
+            "logo": int(logo["updated_at"].timestamp()) if logo else None}
+
+
+# ---- the firm's logo: shown in the top left corner of every page; set and removed on Firm settings
+
+@get(routes, "/api/firm/logo")
+def firm_logo(c):
+    """The firm's logo image. ?info=1 gives what it is instead ({content_type, size, updated_at, updated_by}, or null).
+    The page asks for the image with ?v=<when it last changed>, so the browser may keep it: a new logo gets a new
+    address."""
+    if c.flag("info"):
+        return queries.firm_logo(c.conn, c.firm_id)
+    logo = queries.firm_logo(c.conn, c.firm_id, with_data=True)
+    if logo is None:
+        return Response(status_code=404)
+    return Response(bytes(logo["data"]), media_type=logo["content_type"],
+                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@post(routes, "/api/firm/logo")
+def set_firm_logo(c):
+    """Set the firm's logo (the set_firm_logo tool): data, the image file in base64 or as a data: URL. PNG, JPEG,
+    GIF or WebP, 2 MB at most. Dry run unless dry_run is false."""
+    return c.firm_write(cmd.set_firm_logo, c.need("data"))
+
+
+@post(routes, "/api/firm/logo/remove")
+def remove_firm_logo(c):
+    """Take the firm's logo away (the remove_firm_logo tool). Dry run unless dry_run is false."""
+    return c.firm_write(cmd.remove_firm_logo)
 
 
 @get(routes, "/api/books")

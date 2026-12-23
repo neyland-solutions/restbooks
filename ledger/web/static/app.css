@@ -91,6 +91,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .mark { width: 38px; height: 38px; border-radius: 11px; background: #fff; color: var(--rail); font-weight: 800; font-size: 20px;
   display: grid; place-items: center; margin-bottom: 12px; flex: none; }
 .mark:hover { text-decoration: none; }
+.mark-logo { padding: 3px; overflow: hidden; }
+.mark-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .rail-item { width: 70px; padding: 4px 2px; display: flex; flex-direction: column; align-items: center; gap: 3px; color: inherit;
   font-size: 11.5px; font-weight: 600; border: 0; background: none; text-align: center; flex: none; cursor: pointer; }
 .rail-item:hover { text-decoration: none; color: #fff; }
@@ -548,3 +550,13 @@ a.money:hover { color: var(--link); text-decoration: underline; }
   .rpt th, .rpt td { padding: 3px 6px; font-size: 11px; }
   @page { margin: 14mm 12mm; }
 }
+
+/* Firm settings: the logo card */
+.logo-row { display: flex; gap: 20px; align-items: flex-start; }
+.logo-now { width: 96px; height: 96px; flex: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card);
+  display: grid; place-items: center; padding: 8px; overflow: hidden; }
+.logo-now img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.logo-letter { width: 64px; height: 64px; border-radius: 16px; background: var(--rail); color: #fff; font-weight: 800; font-size: 32px;
+  display: grid; place-items: center; }
+.logo-side p { margin: 0 0 8px; }
+.logo-actions { display: flex; gap: 8px; margin-top: 12px; }

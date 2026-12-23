@@ -12,6 +12,8 @@ One exception, for hosting: sign-in sessions and their counters (ledger/signin.p
 (ledger/agents.py) are access records, not ledger data, and are written there. Each event that matters
 (a sign-in, a sign-out, a refusal, a token made or revoked) still leaves an audit row.
 """
+import base64
+import binascii
 import functools
 import uuid
 from datetime import date
@@ -187,6 +189,69 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
                  before=before and {"email": before["email"], "active": before["active"], "linked": before["signin_subject"] is not None},
                  after={"email": after["email"], "active": after["active"], "sessions_ended": ended}, via=via)
     return {**after, "sessions_ended": ended}
+
+
+# ---- the firm's logo (shown in the top left corner of every page)
+
+LOGO_MAX_BYTES = 2 * 1024 * 1024
+LOGO_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP"}
+
+
+def logo_type(data: bytes) -> str | None:
+    """The image type of a file, read from its first bytes (not from its name), or None when it is none of
+    LOGO_TYPES. SVG is left out on purpose: it can carry script."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _logo_bytes(data_base64) -> bytes:
+    text = (data_base64 or "").strip()
+    if text.startswith("data:"):            # a data: URL, as a browser reads a file
+        text = text.partition(",")[2]
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        raise CommandError("The logo must be sent as base64.") from None
+    if not data:
+        raise CommandError("Pick an image file for the logo.")
+    if len(data) > LOGO_MAX_BYTES:
+        raise CommandError(f"The logo is {len(data) / 1048576:.2f} MB; it can be {LOGO_MAX_BYTES // 1048576} MB at most.")
+    return data
+
+
+@_tx
+def set_firm_logo(conn, firm_id, actor_id, data_base64: str, *, via=None) -> dict:
+    """Set the firm's logo, shown in the top left corner of every page. data_base64: the image file's bytes in
+    base64 (a data: URL is taken too). PNG, JPEG, GIF or WebP, 2 MB at most; a square logo looks best.
+    Replaces the logo there was. Returns {"content_type", "size", "replaced"}."""
+    data = _logo_bytes(data_base64)
+    kind = logo_type(data)
+    if kind is None:
+        raise CommandError("The logo must be a PNG, JPEG, GIF or WebP image.")
+    old = audit.one(conn, "select content_type, octet_length(data) as size from firm_logo where firm_id = %s for update", (firm_id,))
+    conn.execute("insert into firm_logo (firm_id, content_type, data, updated_by) values (%s, %s, %s, %s) "
+                 "on conflict (firm_id) do update set content_type = excluded.content_type, data = excluded.data, "
+                 "updated_by = excluded.updated_by, updated_at = now()", (firm_id, kind, data, actor_id))
+    after = {"content_type": kind, "size": len(data)}
+    audit.record(conn, firm_id, None, actor_id, "firm_logo.set", "firm", firm_id, before=old, after=after, via=via)
+    return {**after, "replaced": old is not None}
+
+
+@_tx
+def remove_firm_logo(conn, firm_id, actor_id, *, via=None) -> dict:
+    """Take the firm's logo away: the top left corner shows the firm's first letter again. Returns {"removed"}:
+    false when there was no logo."""
+    old = audit.one(conn, "delete from firm_logo where firm_id = %s returning content_type, octet_length(data) as size", (firm_id,))
+    if old is not None:
+        audit.record(conn, firm_id, None, actor_id, "firm_logo.remove", "firm", firm_id, before=old, via=via)
+    return {"removed": old is not None}
 
 
 @_tx

@@ -35,7 +35,7 @@ from .errors import CommandError
 
 mcp = MCPServer("restbooks", instructions=(
     "General ledger for the clients whose books the firm keeps (a QuickBooks replacement). Start with list_books, then "
-    "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
+    "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client; set_firm_logo and remove_firm_logo change the firm's logo. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
     "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF). Writes: post_entry, "
     "post_transaction, void_entry, replace_entry, add_account, update_account, add_class, "
     "add_contact, update_contact, close_books. Providers (classes): provider_summary reports them; an account's default class "
@@ -426,6 +426,31 @@ def add_book(name: str, legal_name: str = "", fiscal_year_start_month: int = 1, 
     is 1 to 12. The result is the new book's id. Firm-wide, recorded in the audit log. Check list_books first."""
     return _firm_write(cmd.create_book, dry_run, name, legal_name=legal_name.strip() or None,
                        fiscal_year_start_month=fiscal_year_start_month)
+
+
+@mcp.tool()
+@refusing
+def firm_logo() -> dict | None:
+    """The firm's logo, shown in the top left corner of every page (Firm settings): content_type, size in bytes,
+    updated_at, updated_by. None when the firm has none and the corner shows the firm's first letter."""
+    return queries.firm_logo(_conn(), _who()[0])
+
+
+@mcp.tool()
+@refusing
+def set_firm_logo(data_base64: str, dry_run: bool = True) -> dict:
+    """Set the firm's logo (Firm settings, Upload logo): data_base64 is the image file's bytes in base64 (a data: URL
+    is taken too). PNG, JPEG, GIF or WebP, 2 MB at most; a square logo looks best. Replaces the logo there was.
+    Firm-wide, recorded in the audit log."""
+    return _firm_write(cmd.set_firm_logo, dry_run, data_base64)
+
+
+@mcp.tool()
+@refusing
+def remove_firm_logo(dry_run: bool = True) -> dict:
+    """Take the firm's logo away (Firm settings, Remove): the corner shows the firm's first letter again.
+    Firm-wide, recorded in the audit log."""
+    return _firm_write(cmd.remove_firm_logo, dry_run)
 
 
 @mcp.tool()

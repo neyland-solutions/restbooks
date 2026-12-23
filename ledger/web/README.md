@@ -52,7 +52,8 @@ every screen action calls the same `ledger` functions that `ledger/server.py` ex
                       including print
     static/banking.css, reconcile.css, journal.css
                       styles for Banking, Reconcile, and the entry screens (journal, register, transactions)
-    static/pages/     one file per screen. Firm level: firm (firm home), clients (client list, Add client).
+    static/pages/     one file per screen. Firm level: firm (firm home), clients (client list, Add client),
+                      firmsettings (Firm settings: the firm's logo).
                       Client level: home, dashboard (Client overview), banking, reconcile, rules, accounts,
                       register, journal, moneyform, transactions, contacts (payees and classes), reports,
                       report, settings
@@ -264,6 +265,11 @@ lines each form builds) and `tests/test_web_forms.py` (the route and the pickers
 - Firm level (`#/firm`, `#/clients`) reads `GET /api/firm/clients` (`queries.firm_clients`, the `firm_clients` tool).
   Client home reads `GET /api/books/{book}/home` (`queries.client_home`, the `client_home` tool). Add client posts
   `POST /api/books` (`commands.create_book`, the `add_book` tool).
+- The corner mark at the top of the rail is the firm's logo, or the firm's first letter when it has none.
+  `GET /api/session` gives `logo` (a version, or null); the image is `GET /api/firm/logo?v=<version>`. Firm settings
+  (`#/firm-settings`, in the avatar menu) sets it with `POST /api/firm/logo` (`{data}`: base64 or a data: URL) and
+  takes it away with `POST /api/firm/logo/remove` (`commands.set_firm_logo` and `remove_firm_logo`, the tools of the
+  same names; `firm_logo` reads it). PNG, JPEG, GIF or WebP, 2 MB at most, the type read from the bytes. No SVG.
 
 ## Look and wording
 

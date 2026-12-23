@@ -223,6 +223,13 @@ def test_the_expected_schema_is_the_newest_schema_file():
     assert db.SCHEMA_EXPECTED == sorted(p.name for p in (ROOT / "schema").glob("*.sql"))[-1]
 
 
+def test_no_two_schema_files_share_a_number():
+    """Two branches can each add "the next" file. The same number twice runs in name order, which may not be the
+    order either branch meant: give the later one the next free number when merging."""
+    numbers = [p.name.split("_", 1)[0] for p in (ROOT / "schema").glob("*.sql")]
+    assert len(numbers) == len(set(numbers)), sorted(n for n in numbers if numbers.count(n) > 1)
+
+
 def test_a_hosted_app_on_a_database_that_is_behind_serves_nothing(conn, monkeypatch):
     """Whatever would use the database gets 503 until it has the schema change this code needs. What never
     asks the database (the sign-in page, a request with no session) is answered as usual."""
