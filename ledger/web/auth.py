@@ -48,7 +48,8 @@ CONNECTOR_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-
 MACHINE_PATHS = (MCP_PATH, "/oauth/register", "/oauth/token", "/oauth/revoke")    # posts that come from programs, not from pages
 OPEN_PATHS = ("/login", "/auth/neon", "/logout", UPKEEP_PATH, MCP_PATH,      # reachable without a session
               "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback", *CONNECTOR_PATHS)
-OPEN_PREFIXES = ("/static/",)       # the sign-in page's script, stylesheet and icon; no book data is under /static
+OPEN_PREFIXES = ("/static/",        # the sign-in page's script, stylesheet and icon; no book data is under /static
+                 "/download/")      # one-time links a tool hands an agent (ledger/downloads.py): the link is the key
 NEON_NAMES = ("LEDGER_NEON_AUTH_URL", "LEDGER_BASE_URL")
 EMAIL_NAMES = ("LEDGER_SMTP_HOST", "LEDGER_SMTP_FROM", "LEDGER_SMTP_USER", "LEDGER_SMTP_PORT", "LEDGER_SMTP_SECURITY", "LEDGER_EMAIL_CODES_TO_LOG")
 OIDC_NAMES = ("LEDGER_OIDC_ISSUER", "LEDGER_OIDC_CLIENT_ID", "LEDGER_OIDC_CLIENT_" + "SECRET", "LEDGER_OIDC_LABEL")

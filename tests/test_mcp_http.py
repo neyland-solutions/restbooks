@@ -137,13 +137,14 @@ def test_an_agent_initializes_lists_reads_tries_and_writes(conn, site, door):  #
     err, said = call(door, token, "post_entry", book=a["book"], date="2026-03-04", dry_run=False,
                      lines=[{"account": "6200", "debit": "1.00"}, {"account": "1000", "credit": "2.00"}])
     assert err and said and writes(conn, a) == before + 1
-    # Statement lines read some other way go in as rows; the two tools that work with files on the server's machine do not.
+    # Statement lines read some other way go in as rows; reading a file on the server's machine does not.
     rows = [{"date": "2026-03-05", "amount": "-12.34", "description": "MADE UP HARDWARE"}]
     assert call(door, token, "import_bank_rows", book=a["book"], account="1000", rows=rows, source="made-up statement")[1]["dry_run"] is True
-    for name, args in (("import_bank_file", {"book": a["book"], "account": "1000", "path": "C:/made-up/statement.csv"}),
-                       ("statement_package", {"book": a["book"], "month": "2026-02"})):
-        err, said = call(door, token, name, **args)
-        assert err and "not offered over HTTP" in said, name
+    err, said = call(door, token, "import_bank_file", book=a["book"], account="1000", path="C:/made-up/statement.csv")
+    assert err and "not offered over HTTP" in said
+    # The statement package comes back as a one-time link instead of a file on the server (tests/test_download_link.py).
+    err, made = call(door, token, "statement_package", book=a["book"], month="2026-02")
+    assert not err and made["download_url"].startswith(SITE + "/download/rbd_") and "path" not in made
     with db.pooled() as c:          # the tool calls gave their connections back clean
         assert c.autocommit and c.info.transaction_status == c.info.transaction_status.IDLE
     assert db.pool().get_stats().get("requests_waiting", 0) == 0 and server._caller.get() is None
