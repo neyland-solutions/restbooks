@@ -17,7 +17,7 @@ def session(c):
     # Hosted: the signed-in person, their firm and their session's write token. Local: the site's.
     # logo: a version for /api/firm/logo (when it last changed), or None when the firm has none
     logo = queries.firm_logo(c.conn, c.firm_id)
-    return {"product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "token": c.token, "today": date.today(),
+    return {"product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "role": c.role, "token": c.token, "today": date.today(),
             "data_home": c.site.data_home, "hosted": c.site.hosted,
             "logo": int(logo["updated_at"].timestamp()) if logo else None}
 

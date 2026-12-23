@@ -8,8 +8,9 @@ beyond the machine.
 
 The same tools are served over HTTP by the hosted web app at /mcp (ledger/web/mcp_http.py, LEDGER_MCP_HTTP=1).
 There every request carries one agent's token (python -m ledger agent create), and the firm, the actor and the
-database connection are that request's own (_caller, below) instead of this process's. The two tools that work
-with files on the server's machine (import_bank_file, statement_package) are refused there.
+database connection are that request's own (_caller, below) instead of this process's. import_bank_file, which reads
+a file on the server's machine, is refused there; statement_package answers there with a one-time download link
+(ledger/downloads.py) instead of writing to a folder.
 
 - Every tool names its book by id or by name (a unique part of the name will do).
 - Money is integer cents in results (names end _cents); signed debit-positive unless a report says otherwise.
@@ -24,19 +25,21 @@ import functools
 import logging
 import os
 import pathlib
+import tempfile
 import uuid
 
 import psycopg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import bank, commands as cmd, db, feeds, forms, package, queries, recon, reports, rules
+from . import bank, commands as cmd, db, downloads, feeds, forms, package, queries, recon, reports, rules
 from .errors import CommandError
 
 mcp = MCPServer("restbooks", instructions=(
     "General ledger for the clients whose books the firm keeps (a QuickBooks replacement). Start with list_books, then "
     "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client; set_firm_logo and remove_firm_logo change the firm's logo. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
-    "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF). Writes: post_entry, "
+    "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF; over HTTP it answers with a one-time download_url: give the "
+    "person the link, or, if you can run commands on their computer, save it straight to the folder they name). Writes: post_entry, "
     "post_transaction, void_entry, replace_entry, add_account, update_account, add_class, "
     "add_contact, update_contact, close_books. Providers (classes): provider_summary reports them; an account's default class "
     "(update_account, default_class_suggestions, accept_default_classes) tags new lines; reclassify_lines retags posted lines in "
@@ -108,6 +111,16 @@ def _names():
         return caller["firm_name"], caller["name"]
     _who()
     return _state["who"][2], os.environ.get("LEDGER_AGENT") or "Claude"
+
+
+def _need_admin():
+    """The firm's users are for admins only. Through a connector: the staff member's role, read afresh on every
+    call. An agent with its own token is no person and has no role, so it is refused. Over stdio the server runs on
+    the owner's own machine: allowed."""
+    caller = _caller.get()
+    if caller is not None and caller.get("role") != "admin":
+        raise ToolError("Only an admin can see or change the firm's users. "
+                        + ("Ask an admin." if caller.get("staff") else "An agent token cannot; connect as an admin instead."))
 
 
 def _this_machine(what: str):
@@ -202,13 +215,15 @@ def _firm_write(fn, dry_run: bool, *args, **kwargs):
 @mcp.tool()
 @refusing
 def whoami() -> dict:
-    """The firm and agent this server acts as. Through a connector, the staff member it acts as (staff)."""
+    """The firm and agent this server acts as. Through a connector, the staff member it acts as (staff) and their
+    role (admin or staff: only admins see and change the firm's users)."""
     firm_id, actor = _who()
     firm, agent = _names()
     out = {"firm": firm, "firm_id": firm_id, "agent_id": actor, "agent": agent}
     staff = (_caller.get() or {}).get("staff")
     if staff:
         out["staff"] = staff
+        out["role"] = _caller.get().get("role")
     return out
 
 
@@ -309,15 +324,37 @@ def statement_package(book: str, month: str, by_class: bool = False, by_provider
     """Build the client's monthly statement package PDF (cover, balance sheet, P&L for the month and year to date;
     by_class adds the year to date by class; by_provider adds the provider summary for the month and the year to date,
     split_overhead sharing the practice's net there). month is YYYY-MM. Writes a file only, never the ledger: to out_dir, or
-    LEDGER_OUTPUT_DIR, or ~/restbooks-out/<book>. Refuses if the balance sheet does not balance or disagrees with the
-    P&L. Also says what is not yet reconciled through the month end and what is still in the bank inbox: tell the
-    person before they send it."""
-    _this_machine("statement_package")      # over HTTP the web client's Reports page has the same PDF to download
-    firm_id, _ = _who()
+    LEDGER_OUTPUT_DIR, or ~/restbooks-out/<book>. Over HTTP nothing is written where the server runs: the answer has a
+    download_url instead, good for one download within 15 minutes and with no sign-in. Give the person the link, or,
+    if you can run commands on their computer, save it straight to the folder they want (for example
+    curl -fsS -o "<folder>/<filename>" "<download_url>"). Refuses if the balance sheet does not balance or disagrees
+    with the P&L. Also says what is not yet reconciled through the month end and what is still in the bank inbox: tell
+    the person before they send it."""
+    firm_id, actor_id = _who()
     b = queries.find_book(_conn(), firm_id, book)
+    caller = _caller.get()
+    if caller is not None:
+        return _package_link(caller, firm_id, actor_id, b, month, by_class, by_provider, split_overhead)
     where = out_dir or os.environ.get("LEDGER_OUTPUT_DIR") or str(db.home_folder("restbooks-out", "qb-clone-out") / b["name"])
     return package.build(_conn(), firm_id, b["id"], month, where, by_class=by_class, by_provider=by_provider,
                          split_overhead=split_overhead)
+
+
+def _package_link(caller, firm_id, actor_id, b, month, by_class, by_provider, split_overhead) -> dict:
+    """statement_package over HTTP: build the PDF in a folder that is gone when this returns, keep its bytes for one
+    download, and answer with what package.build reports plus the link."""
+    conn = _conn()
+    with tempfile.TemporaryDirectory() as folder:
+        info = package.build(conn, firm_id, b["id"], month, folder, by_class=by_class, by_provider=by_provider,
+                             split_overhead=split_overhead)
+        path = pathlib.Path(info.pop("path"))
+        data = path.read_bytes()
+    token, expires = downloads.create(conn, firm_id, b["id"], actor_id, _via(), path.name, data)
+    base = (caller.get("base_url") or "").rstrip("/")
+    return {**info, "filename": downloads.safe_filename(path.name), "bytes": len(data),
+            "download_url": f"{base}{downloads.PATH}{token}", "expires_at": expires,
+            "download": f"One download, no sign-in, until expires_at ({downloads.MINUTES} minutes). Give the person the link, or "
+                        "save it to their folder with a download command; a second download needs a new statement_package call."}
 
 
 @mcp.tool()
@@ -490,23 +527,30 @@ def update_account(book: str, account: str, name: str = "", number: str = "", ta
 @mcp.tool()
 @refusing
 def staff_members() -> list[dict]:
-    """Who may sign in to the hosted app for this firm: name, sign-in email, active, linked (has signed in), open sessions."""
+    """Who may sign in to the hosted app for this firm: name, sign-in email, role (admin or staff), active, linked
+    (has signed in), open sessions. Admins only."""
     from . import signin
+    _need_admin()
     return signin.staff_list(_conn(), _who()[0])
 
 
 @mcp.tool()
 @refusing
 def set_staff_signin(name: str, email: str = "", active: bool | None = None, reset_link: bool = False,
-                     dry_run: bool = True) -> dict:
+                     role: str = "", dry_run: bool = True) -> dict:
     """Give a person sign-in access to the hosted app, or change it. A new name with an email adds a staff member;
     an existing name with an email changes the address they sign in with (their sessions end). active=False turns
     them off (sessions end, no sign-in), True back on. reset_link forgets the account linked at their first sign-in.
-    Firm-wide, not per book. Recorded in the audit log under this agent. Check staff_members first."""
+    role "admin" or "staff" sets their role (only admins see and change users; the firm always keeps one active admin).
+    Firm-wide, not per book. Admins only. Recorded in the audit log under this agent. Check staff_members first."""
+    _need_admin()
     conn = _conn()
     firm_id, actor = _who()
+    caller = _caller.get() or {}
+    if caller.get("staff") == name.strip() and (active is False or reset_link or (role and role.strip().lower() != caller.get("role"))):
+        raise CommandError("You cannot turn off, reset or change the role of your own sign-in through a connector. Ask another admin.")
     run = lambda: cmd.set_staff_signin(conn, firm_id, actor, name, email=email or None, active=active,
-                                       reset_link=reset_link, via=_via())
+                                       reset_link=reset_link, role=role or None, via=_via())
     if not dry_run:
         return {"saved": True, "result": run()}
     with conn.transaction() as tx:

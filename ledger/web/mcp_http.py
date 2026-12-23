@@ -83,7 +83,7 @@ def _admit(token: str, address: str):
             who = oauth.authenticate(c, token)
             caller = who and {"firm_id": who["firm_id"], "actor_id": who["actor_id"], "firm_name": who["firm_name"],
                               "name": f"{who['name']} via {who['client_name']}", "via": f"connector: {who['client_name']}"[:60],
-                              "staff": who["name"]}
+                              "staff": who["name"], "role": who["role"]}
         else:
             agent = agents.authenticate(c, token)
             caller = agent and {"firm_id": agent["firm_id"], "actor_id": agent["actor_id"], "firm_name": agent["firm_name"],
@@ -105,6 +105,7 @@ class Endpoint:
         if isinstance(answer, Response):
             await answer(scope, receive, send)
             return
+        answer["base_url"] = self.settings.base_url     # for links a tool hands back (statement_package's download_url)
         mark = server._caller.set(answer)
         try:
             # A manager per request: its task group is this request's own, opened here and closed here.

@@ -389,6 +389,7 @@ def test_only_staff_with_that_email_get_in_and_nobody_is_created(conn, site):
     # Someone turned off is refused, and the refusal is pinned to their own firm only.
     cli = cmd.add_actor(conn, b["firm"], "system", "cli")
     before = len(audit_rows(conn, a["firm"], "signin.refused"))
+    cmd.set_staff_signin(conn, b["firm"], cli, "Spare Admin", email=f"spare.{b['tag']}@made-up.invalid", role="admin")   # the firm keeps an admin
     cmd.set_staff_signin(conn, b["firm"], cli, b["staff_name"], active=False)
     assert refused(hand_in(site, neon.token(b["user"])), 403)
     assert audit_rows(conn, b["firm"], "signin.refused")[-1]["after"]["reason"] == "inactive_staff"
@@ -398,7 +399,7 @@ def test_only_staff_with_that_email_get_in_and_nobody_is_created(conn, site):
     twin = neon_user(conn, a["email"])
     assert refused(hand_in(site, neon.token(twin), site["new_browser"]()), 403)
     assert audit_rows(conn, a["firm"], "signin.refused")[-1]["after"]["reason"] == "linked_to_another_account"
-    assert conn.execute("select count(*) from actor").fetchone()[0] == actors + 3       # the agent row above and each firm's "signin" system actor for refusals: nobody from signing in
+    assert conn.execute("select count(*) from actor").fetchone()[0] == actors + 4       # the agent row above, the spare admin, and each firm's "signin" system actor for refusals: nobody from signing in
     assert sessions(conn, a) == 1 and sessions(conn, b) == 0
 
 
@@ -603,17 +604,17 @@ def test_staff_command(conn, site, capsys):
     firm = ["--firm", a["firm_name"]]
     new = f"dana.{a['tag']}@made-up.invalid"
     assert main(["staff", *firm, "--name", "Dana Field", "--email", new.upper()]) == 0
-    assert f"Dana Field: signs in as {new}, active." in capsys.readouterr().out
+    assert f"Dana Field: signs in as {new}, staff, active." in capsys.readouterr().out
     assert main(["staff", *firm]) == 0
     listed = capsys.readouterr().out
-    assert f"Dana Field: {new}, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}" in listed
+    assert f"Dana Field: {new}, staff, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}, admin" in listed
     row = audit_rows(conn, a["firm"], "staff.signin_set")[-1]
-    assert (row["kind"], row["name"], row["via"], row["before"], row["after"]) == ("system", "cli", "cli", None, {"email": new, "active": True, "sessions_ended": 0})
+    assert (row["kind"], row["name"], row["via"], row["before"], row["after"]) == ("system", "cli", "cli", None, {"email": new, "active": True, "role": "staff", "sessions_ended": 0})
     # Refused: not an address, an address someone else signs in with (in any firm), a name that is not there, a firm that is not there.
     for args, says in ((["--name", "Dana Field", "--email", "not-an-address"], "is not an email address"),
                        (["--name", "Dana Field", "--email", site["b"]["email"]], "already the sign-in email of"),
                        (["--name", "Nobody Here", "--off"], "no staff member called"),
-                       (["--name", "Dana Field"], "Give --email, --off, --on or --reset-link")):
+                       (["--name", "Dana Field"], "Give --email, --off, --on, --reset-link or --role")):
         assert main(["staff", *firm, *args]) == 1 and says in capsys.readouterr().out, args
     assert main(["staff", "--firm", "No Such Firm", "--name", "Dana Field", "--email", new]) == 1 and "no firm called" in capsys.readouterr().out
     # A changed address forgets the linked account and ends the person's sessions; so does turning them off.
@@ -636,6 +637,9 @@ def test_staff_command(conn, site, capsys):
     assert hand_in(site, site["neon"].token(remade), site["new_browser"]()).status_code == 200
     assert conn.execute("select signin_subject from actor where id = %s", (a["staff"],)).fetchone()[0] == remade["id"]
     assert main(["staff", *firm, "--name", "Dana Field", "--reset-link"]) == 0 and "session(s) ended" not in capsys.readouterr().out   # nothing linked: nothing ends
+    # The firm's only admin cannot be turned off; with a second admin they can.
+    assert main(["staff", *firm, "--name", a["staff_name"], "--off"]) == 1 and "only active admin" in capsys.readouterr().out
+    assert main(["staff", *firm, "--name", "Dana Field", "--role", "admin"]) == 0 and "admin, active" in capsys.readouterr().out
     assert main(["staff", *firm, "--name", a["staff_name"], "--off"]) == 0 and "turned off" in capsys.readouterr().out
     assert main(["staff", *firm, "--name", a["staff_name"], "--on"]) == 0 and "active" in capsys.readouterr().out
     assert main(["upkeep"]) == 0 and "sessions" in capsys.readouterr().out

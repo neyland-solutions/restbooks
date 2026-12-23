@@ -56,6 +56,7 @@ BOOK_TABLES = {"book", "account", "class", "contact", "entry_sequence", "entry",
 OTHER_TABLES = {"firm", "actor", "account_type", "schema_migration", "staff_session", "signin_rate", "signin_token_used",
                 "signin_code", "signin_oidc_pending",
                 "agent_token", "oauth_client", "oauth_grant", "oauth_code", "oauth_token",   # access records: never copied
+                "download_link",   # one-time files for a caller, minutes old: never copied
                 "firm_logo"}   # the firm's, not a book's
 # Tables that hold a book's rows but are never copied: a bank feed connection (and its links) stays with the book it
 # was made for, so two books never pull the same bank login. The copy starts with no feeds.
@@ -107,13 +108,14 @@ def plan(conn) -> dict:
     insert them in, and which columns point outside the book. Raises CommandError on a schema it does not know."""
     cat = _catalog(conn)
     scope = {"book": "id = %(book)s"}
-    for t, ref, mine, theirs in cat["fks"]:
+    fks = [fk for fk in cat["fks"] if fk[0] not in OTHER_TABLES]     # a table never copied stays out even if it points at a book
+    for t, ref, mine, theirs in fks:
         if ref == "book" and t != "book" and len(mine) == 1:
             scope.setdefault(t, f"{mine[0]} = %(book)s")
     grew = True
     while grew:
         grew = False
-        for t, ref, mine, theirs in cat["fks"]:
+        for t, ref, mine, theirs in fks:
             if t not in scope and ref in scope and ref != t and len(mine) == 1:
                 scope[t] = f"{mine[0]} in (select {theirs[0]} from {ref} where {scope[ref]})"
                 grew = True

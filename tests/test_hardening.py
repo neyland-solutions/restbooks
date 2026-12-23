@@ -109,6 +109,8 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                 assert answer.status_code == (200 if method in ("GET", "HEAD") else 405), (method, path, answer.status_code)
             elif path in ("/oauth/register", "/oauth/token", "/oauth/revoke"):     # posted by programs; nothing here without a code or token
                 assert answer.status_code in ((200, 400, 401) if method == "POST" else (405,)), (method, path, answer.status_code)
+            elif path == "/download/{token}":   # a tool's one-time link: the link is the key; a made-up one finds nothing
+                assert answer.status_code == (404 if method in ("GET", "HEAD") else 405) and b"%PDF" not in answer.content, (method, path)
             elif path in ("/oauth/authorize", "/oauth/allow"):  # signed-in routes: to the sign-in page, or refused
                 if method in ("GET", "HEAD"):
                     assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next="), (method, path)
@@ -210,5 +212,6 @@ def test_each_side_sees_its_own_and_the_same_address_means_different_things(conn
     assert who == (a["staff"], a["firm"])
     # A staff member moved to nowhere: turning them off ends what their browser can do at once.
     cli = cmd.add_actor(conn, b["firm"], "system", "cli")
+    cmd.set_staff_signin(conn, b["firm"], cli, "Spare Admin", email=f"spare.{b['tag']}@made-up.invalid", role="admin")   # the firm keeps an admin
     cmd.set_staff_signin(conn, b["firm"], cli, b["staff_name"], active=False)
     assert other.get("/api/books").status_code == 401 and one.get("/api/books").status_code == 200

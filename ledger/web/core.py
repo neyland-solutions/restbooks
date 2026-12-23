@@ -19,6 +19,7 @@ Rules (the same ones ledger/server.py follows):
 - Every write goes through c.write, which records the staff actor, passes via="web", and honours dry_run
   (true unless the body says false): a dry run does the whole write and rolls it back.
 - A refused write (CommandError, or a database rule) comes back as 400 {"error": "..."}.
+- The firm's users (api/staff.py) are for admins only: c.need_admin() first.
 """
 import contextlib
 import datetime
@@ -39,6 +40,10 @@ from starlette.routing import Route
 
 from .. import commands as cmd, db, queries
 from ..errors import CommandError
+
+
+class Forbidden(CommandError):
+    """Refused because of who is asking, not what they sent: 403."""
 
 
 class Site:
@@ -66,6 +71,11 @@ class Site:
         self.firm_id, self.firm_name = rows[0]
         self.staff = staff or os.environ.get("LEDGER_STAFF") or "Staff"
         self.actor_id = cmd.add_actor(self.conn, self.firm_id, "staff", self.staff)
+        # Local is the owner's own machine: whoever the screens act as is an admin, so a firm with no admin yet gets
+        # this one (the firm must always have one; see commands.set_staff_signin).
+        with self.conn.transaction():
+            self.conn.execute("update actor set role = 'admin' where id = %s and not exists (select 1 from actor "
+                              "where firm_id = %s and kind = 'staff' and role = 'admin' and active)", (self.actor_id, self.firm_id))
         self.token = secrets.token_urlsafe(32)   # per process; a write must send it back (see app.LocalOnly)
         self.data_home = "hosted database" if os.environ.get("LEDGER_DATABASE_URL") else db.dev_home().name
 
@@ -84,6 +94,17 @@ class Call:
             raise RuntimeError("A hosted request reached the API without a session.")   # the guard lets none through
         self.conn, self.firm_id, self.actor_id = (who["conn"], who["firm_id"], who["actor_id"]) if who else (site.conn, site.firm_id, site.actor_id)
         self.firm_name, self.staff, self.token = (who["firm_name"], who["staff"], who["token"]) if who else (site.firm_name, site.staff, site.token)
+        # admin or staff. Local runs are the owner's own machine: admin.
+        self.role = who["role"] if who else "admin"
+
+    @property
+    def admin(self) -> bool:
+        return self.role == "admin"
+
+    def need_admin(self):
+        """Refuse unless the person is an admin (the firm's users are theirs alone to see and change)."""
+        if not self.admin:
+            raise Forbidden("Only an admin can see or change the firm's users. Ask an admin.")
 
     @functools.cached_property
     def book(self) -> dict:
@@ -174,6 +195,8 @@ def _run(site: Site, fn, call: Call):
         try:
             out = fn(call)
             return out if isinstance(out, Response) else JSONResponse(plain(out))
+        except Forbidden as e:
+            return error(str(e), 403)
         except CommandError as e:
             return error(str(e))
         except psycopg.errors.RaiseException as e:   # a database rule (balance, closed period, frozen lines)
