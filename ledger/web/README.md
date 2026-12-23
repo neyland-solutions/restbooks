@@ -269,7 +269,7 @@ lines each form builds) and `tests/test_web_forms.py` (the route and the pickers
   `GET /api/session` gives `logo` (a version, or null); the image is `GET /api/firm/logo?v=<version>`. Firm settings
   (`#/firm-settings`, in the avatar menu) sets it with `POST /api/firm/logo` (`{data}`: base64 or a data: URL) and
   takes it away with `POST /api/firm/logo/remove` (`commands.set_firm_logo` and `remove_firm_logo`, the tools of the
-  same names; `firm_logo` reads it). PNG, JPEG, GIF or WebP, 512 KB at most, the type read from the bytes. No SVG.
+  same names; `firm_logo` reads it). PNG, JPEG, GIF or WebP, 2 MB at most, the type read from the bytes. No SVG.
 
 ## Look and wording
 

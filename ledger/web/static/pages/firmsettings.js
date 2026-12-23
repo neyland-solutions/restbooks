@@ -8,7 +8,7 @@ import { setLogo } from '/static/app.js';
 export const title = 'Firm settings';
 
 const TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const MAX_BYTES = 512 * 1024;
+const MAX_BYTES = 2 * 1024 * 1024;
 
 const readAsDataUrl = (file) => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -35,7 +35,7 @@ export async function render(el, ctx) {
         file.value = '';
         if (!f) return;
         if (!TYPES.includes(f.type)) { toast('The logo must be a PNG, JPEG, GIF or WebP image.', { kind: 'error' }); return; }
-        if (f.size > MAX_BYTES) { toast(`The logo is ${Math.round(f.size / 1024)} KB; it can be 512 KB at most.`, { kind: 'error' }); return; }
+        if (f.size > MAX_BYTES) { toast(`The logo is ${(f.size / 1048576).toFixed(2)} MB; it can be 2 MB at most.`, { kind: 'error' }); return; }
         upload.disabled = true;
         try {
           await api.post('/api/firm/logo', { data: await readAsDataUrl(f), dry_run: false });
@@ -62,7 +62,7 @@ export async function render(el, ctx) {
       });
       add(logoBody, h('div', { class: 'logo-row' }, shown,
         h('div', { class: 'logo-side' },
-          h('p', null, 'Shown in the top left corner of every page. PNG, JPEG, GIF or WebP, 512 KB at most. A square logo looks best.'),
+          h('p', null, 'Shown in the top left corner of every page. PNG, JPEG, GIF or WebP, 2 MB at most. A square logo looks best.'),
           info ? h('p', { class: 'muted small' }, `Set ${fmtDateTime(info.updated_at)} by ${info.updated_by}, ${Math.max(1, Math.round(info.size / 1024))} KB.`)
             : h('p', { class: 'muted small' }, "No logo yet: the corner shows the firm's first letter."),
           h('div', { class: 'logo-actions' }, file, upload, remove))));

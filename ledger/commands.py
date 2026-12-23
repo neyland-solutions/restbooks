@@ -190,7 +190,7 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
 
 # ---- the firm's logo (shown in the top left corner of every page)
 
-LOGO_MAX_BYTES = 512 * 1024
+LOGO_MAX_BYTES = 2 * 1024 * 1024
 LOGO_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP"}
 
 
@@ -219,14 +219,14 @@ def _logo_bytes(data_base64) -> bytes:
     if not data:
         raise CommandError("Pick an image file for the logo.")
     if len(data) > LOGO_MAX_BYTES:
-        raise CommandError(f"The logo is {len(data) // 1024} KB; it can be {LOGO_MAX_BYTES // 1024} KB at most.")
+        raise CommandError(f"The logo is {len(data) / 1048576:.2f} MB; it can be {LOGO_MAX_BYTES // 1048576} MB at most.")
     return data
 
 
 @_tx
 def set_firm_logo(conn, firm_id, actor_id, data_base64: str, *, via=None) -> dict:
     """Set the firm's logo, shown in the top left corner of every page. data_base64: the image file's bytes in
-    base64 (a data: URL is taken too). PNG, JPEG, GIF or WebP, 512 KB at most; a square logo looks best.
+    base64 (a data: URL is taken too). PNG, JPEG, GIF or WebP, 2 MB at most; a square logo looks best.
     Replaces the logo there was. Returns {"content_type", "size", "replaced"}."""
     data = _logo_bytes(data_base64)
     kind = logo_type(data)

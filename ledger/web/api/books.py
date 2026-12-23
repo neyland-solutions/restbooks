@@ -41,7 +41,7 @@ def firm_logo(c):
 @post(routes, "/api/firm/logo")
 def set_firm_logo(c):
     """Set the firm's logo (the set_firm_logo tool): data, the image file in base64 or as a data: URL. PNG, JPEG,
-    GIF or WebP, 512 KB at most. Dry run unless dry_run is false."""
+    GIF or WebP, 2 MB at most. Dry run unless dry_run is false."""
     return c.firm_write(cmd.set_firm_logo, c.need("data"))
 
 

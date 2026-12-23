@@ -47,13 +47,22 @@ def test_set_replace_and_remove(conn, firm):
     ("not base64 at all!", "base64"),
     (b64(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"), "PNG, JPEG, GIF or WebP"),
     (b64(b"%PDF-1.7 made up"), "PNG, JPEG, GIF or WebP"),
-    (b64(PNG + b"\0" * cmd.LOGO_MAX_BYTES), "512 KB at most"),
+    (b64(PNG + b"\0" * cmd.LOGO_MAX_BYTES), "2 MB at most"),
 ])
 def test_what_is_refused(conn, firm, data, says):
     firm_id, actor = firm
     with pytest.raises(CommandError, match=says):
         cmd.set_firm_logo(conn, firm_id, actor, data)
     assert queries.firm_logo(conn, firm_id) is None and _audit(conn, firm_id) == []
+
+
+def test_a_logo_up_to_2_mb_is_kept(conn, firm):
+    firm_id, actor = firm
+    big = PNG + b"\0" * (1536 * 1024)                        # 1.5 MB: over the first limit (512 KB), under 2 MB
+    assert cmd.set_firm_logo(conn, firm_id, actor, b64(big))["size"] == len(big)
+    exact = PNG + b"\0" * (cmd.LOGO_MAX_BYTES - len(PNG))      # exactly 2 MB: the database's check agrees with the code
+    assert cmd.set_firm_logo(conn, firm_id, actor, b64(exact))["size"] == cmd.LOGO_MAX_BYTES == 2 * 1024 * 1024
+    assert queries.firm_logo(conn, firm_id)["size"] == cmd.LOGO_MAX_BYTES
 
 
 def test_one_firm_never_sees_another_firms_logo(conn, firm):

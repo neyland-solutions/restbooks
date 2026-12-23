@@ -430,7 +430,7 @@ def firm_logo() -> dict | None:
 @refusing
 def set_firm_logo(data_base64: str, dry_run: bool = True) -> dict:
     """Set the firm's logo (Firm settings, Upload logo): data_base64 is the image file's bytes in base64 (a data: URL
-    is taken too). PNG, JPEG, GIF or WebP, 512 KB at most; a square logo looks best. Replaces the logo there was.
+    is taken too). PNG, JPEG, GIF or WebP, 2 MB at most; a square logo looks best. Replaces the logo there was.
     Firm-wide, recorded in the audit log."""
     return _firm_write(cmd.set_firm_logo, dry_run, data_base64)
 
