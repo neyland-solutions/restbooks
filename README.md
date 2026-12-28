@@ -128,6 +128,8 @@ secrets: it encrypts the stored bank connections, and losing it means every bank
    for this about once a year. The accounts keep feeding the same ledger accounts, and nothing comes in twice. The
    person ticks again which accounts to share: one they leave out is marked as not shared. A finished reconnect is
    seen the same way as a new link, and the daily pass also tries every bank that needs attention.
+   Where a bank gives its permission for a limited time, the sync reads when it runs out, and for the last seven days
+   the bank shows **Reconnect soon**. The client list (**Banks to reconnect**) and the client overview name it too.
 6. **Remove** (`remove_bank_feed`) ends the connection at Plaid, which also stops Plaid's billing for it.
 
 In Plaid's dashboard, set **Customize > Link > Account Select** to **Multi select** so the person chooses which

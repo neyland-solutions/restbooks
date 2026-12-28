@@ -1,5 +1,6 @@
 """Bank feeds (ledger/feeds.py) against a fake Plaid. Made-up banks, accounts and transactions only."""
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -19,7 +20,7 @@ class FakePlaid:
             {"account_id": "acc-card", "name": "Plaid Credit Card", "mask": "3333", "type": "credit", "subtype": "credit card",
              "balances": {"current": 410.0}},
         ]
-        self.n, self.item_error = 0, None
+        self.n, self.item_error, self.ends = 0, None, None
         self.tag = uuid.uuid4().hex[:8]     # tests share one database: ids must not repeat between them
 
     def call(self, path, body):
@@ -48,7 +49,7 @@ class FakePlaid:
             return {"added": [], "modified": [], "removed": [], "has_more": False, "next_cursor": body.get("cursor") or "c0",
                     "accounts": self.accounts, **page}
         if path == "/item/get":
-            return {"item": {"item_id": f"item-{self.tag}", "error": self.item_error}}
+            return {"item": {"item_id": f"item-{self.tag}", "error": self.item_error, "consent_expiration_time": self.ends}}
         if path == "/item/remove":
             return {"request_id": "r"}
         raise AssertionError(path)
@@ -532,6 +533,88 @@ def test_a_reconnect_is_refused_for_another_book_a_removed_bank_or_one_plaid_for
         feeds.start_reconnect(conn, firm, b, actor, feed)
 
 
+# ---- a bank whose permission runs out
+
+def in_days(n):
+    return (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ending(conn, books, plaid, days):
+    """A connected bank whose permission runs out in so many days."""
+    firm, b, actor = books
+    plaid.ends = in_days(days)
+    linked(conn, books, plaid)
+    plaid.sessions = []
+    return feeds.list_feeds(conn, firm, b)["feeds"][0]
+
+
+def waiting(conn, books):
+    """What the client list and the overview's list say: (count, [bank names])."""
+    from ledger import queries
+    firm, b, _ = books
+    c = next(c for c in queries.firm_clients(conn, firm)["clients"] if c["id"] == b)
+    return c["banks_to_reconnect"], [f["institution"] for f in feeds.to_reconnect(conn, b)]
+
+
+def test_a_bank_is_shown_as_one_to_reconnect_only_in_its_last_week(conn, books, plaid):
+    firm, b, actor = books
+    f = ending(conn, books, plaid, 8)
+    assert f["access_ends_at"] is not None and not f["reconnect_soon"] and waiting(conn, books) == (0, [])
+    plaid.ends = in_days(6)
+    feeds.sync(conn, firm, b, actor)                    # each sync reads the date again
+    f = feeds.list_feeds(conn, firm, b)["feeds"][0]
+    assert f["reconnect_soon"] and f["status"] == "active" and waiting(conn, books) == (1, ["First Platypus Bank"])
+    plaid.ends = None
+    feeds.sync(conn, firm, b, actor)
+    f = feeds.list_feeds(conn, firm, b)["feeds"][0]
+    assert f["access_ends_at"] is None and f["reconnect_soon"] is False and waiting(conn, books) == (0, [])
+
+
+def test_a_stopped_bank_waits_too_and_a_removed_one_does_not(conn, books, plaid):
+    firm, b, actor = books
+    feed = broken(conn, books, plaid)
+    assert waiting(conn, books) == (1, ["First Platypus Bank"])
+    assert not feeds.list_feeds(conn, firm, b)["feeds"][0]["reconnect_soon"]        # it stopped: not "soon"
+    feeds.remove_feed(conn, firm, b, actor, feed)
+    assert waiting(conn, books) == (0, [])
+
+
+def test_an_end_date_that_cannot_be_read_stops_nothing_and_keeps_the_warning(conn, books, plaid):
+    firm, b, actor = books
+    before = ending(conn, books, plaid, 5)
+    plaid.fail["/item/get"] = feeds.FeedError("busy (INTERNAL_SERVER_ERROR)", "INTERNAL_SERVER_ERROR")
+    assert feeds.sync(conn, firm, b, actor)["feeds"][0]["status"] == "active"
+    after = feeds.list_feeds(conn, firm, b)["feeds"][0]
+    assert after["access_ends_at"] == before["access_ends_at"] and after["reconnect_soon"]
+
+
+def test_a_new_bank_is_saved_though_its_end_date_cannot_be_read(conn, books, plaid):
+    firm, b, _ = books
+    plaid.fail["/item/get"] = feeds.FeedError("busy (INTERNAL_SERVER_ERROR)", "INTERNAL_SERVER_ERROR")
+    linked(conn, books, plaid)
+    assert feeds.list_feeds(conn, firm, b)["feeds"][0]["access_ends_at"] is None
+
+
+@pytest.mark.parametrize("seen_by", ("check", "sync"))
+def test_an_early_reconnect_clears_the_warning_though_plaid_shows_the_link_empty(conn, books, plaid, seen_by):
+    firm, b, actor = books
+    feed = ending(conn, books, plaid, 5)["id"]
+    everything = plaid.accounts
+    feeds.link_account(conn, firm, b, actor, next(a["id"] for a in feeds.list_feeds(conn, firm, b)["feeds"][0]["accounts"] if a["mask"] == "0000"), "Checking")
+    feeds.start_reconnect(conn, firm, b, actor, feed)
+    plaid.sessions = [{"started_at": "2026-12-28T10:00:00Z", "results": {"item_add_results": []}}]
+    assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1                  # opened, the date has not moved
+    plaid.ends = in_days(365)
+    plaid.accounts = [a for a in everything if a["mask"] != "0000"]                  # and left checking out
+    if seen_by == "check":
+        assert feeds.check_links(conn, firm, b, actor)["linked"][0]["no_longer_shared"] == ["Plaid Checking 0000"]
+    else:
+        feeds.sync(conn, firm, b, actor)
+    out = feeds.list_feeds(conn, firm, b)
+    assert not out["feeds"][0]["reconnect_soon"] and out["open_links"] == [] and waiting(conn, books) == (0, [])
+    assert {a["mask"]: a["not_shared_since"] is not None for a in out["feeds"][0]["accounts"]} == {"0000": True, "3333": False}
+
+
 # ---- the screens and the agent tools
 
 def test_the_screens_connect_link_and_sync_a_bank(conn, books, plaid):
@@ -560,6 +643,11 @@ def test_the_screens_connect_link_and_sync_a_bank(conn, books, plaid):
     made = sum(p == "/link/token/create" for p, _ in plaid.calls)
     assert client.post(f"{root}/{feed}/reconnect", json={}, headers=ok).json()["dry_run"]
     assert sum(p == "/link/token/create" for p, _ in plaid.calls) == made
+    plaid.ends = in_days(3)
+    client.post(f"{root}/sync", json={"dry_run": False}, headers=ok)
+    assert client.get(root).json()["feeds"][0]["reconnect_soon"] is True
+    assert [f["id"] for f in client.get(f"/api/books/{b}/dashboard").json()["banks_to_reconnect"]] == [feed]
+    assert next(c for c in client.get("/api/firm/clients").json()["clients"] if c["id"] == str(b))["banks_to_reconnect"] == 1
     again = client.post(f"{root}/{feed}/reconnect", json={"dry_run": False}, headers=ok).json()["result"]["url"]
     assert client.get(root).json()["open_links"][0]["url"] == again
     assert client.post(f"{root}/check", json={"dry_run": False}, headers=ok).json()["result"]["linked"][0]["reconnected"]

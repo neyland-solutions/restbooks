@@ -50,6 +50,11 @@ function accountRow(a) {
 function attention(d) {
   const r = d.readiness;
   const items = [];
+  for (const f of d.banks_to_reconnect) {
+    items.push(h('div', { class: 'todo' }, icon('alert', 16), h('div', null, h('strong', null, f.institution || 'A bank'),
+      f.status === 'needs_attention' ? ' stopped sending activity and needs a new login. ' : ` stops sending activity ${fmtDateTime(f.access_ends_at)} unless it is reconnected. `,
+      link('Reconnect it', href('banking/feeds')))));
+  }
   for (const a of r.not_reconciled_through_month_end) {
     items.push(h('div', { class: 'todo' }, icon('alert', 16), h('div', null, h('strong', null, a.account),
       a.reconciled_through ? ` is reconciled through ${fmtDate(a.reconciled_through)}, not ${fmtDate(r.through)}.` : ` has never been reconciled.`)));

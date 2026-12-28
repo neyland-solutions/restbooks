@@ -72,12 +72,12 @@ function accountRow(fa, accounts, redraw) {
 }
 
 function feedCard(f, accounts, redraw, reconnectBank) {
-  const [label, kind] = STATUS[f.status] || [f.status, 'neutral'];
+  const [label, kind] = f.reconnect_soon ? ['Reconnect soon', 'warn'] : STATUS[f.status] || [f.status, 'neutral'];
   const sync = button('Sync now', { onClick: async () => {
     try { toast(syncSummary((await save('/bank/feeds/sync', { feed: f.id })).result.feeds), { ms: 8000 }); redraw(); }
     catch (e) { toast(e.message, { kind: 'error' }); }
   } });
-  const attention = f.status === 'needs_attention';
+  const attention = f.status === 'needs_attention' || f.reconnect_soon;
   const again = button('Reconnect', { kind: attention ? 'primary' : 'default', onClick: () => reconnectBank(f),
     title: 'Make a link to log in to this bank again. The accounts keep feeding the same ledger accounts.' });
   const remove = button('Remove', { onClick: async () => {
@@ -88,7 +88,8 @@ function feedCard(f, accounts, redraw, reconnectBank) {
   return card(f.institution || 'Bank', [
     h('div', { class: 'bf-status' }, badge(label, kind),
       h('span', { class: 'muted' }, f.last_sync_at ? ` Last synced ${fmtDateTime(f.last_sync_at)}` : ' Not synced yet')),
-    attention ? h('p', { class: 'bf-warn' }, (f.last_error || 'The bank needs the client to log in again.')
+    f.reconnect_soon ? h('p', { class: 'bf-warn' }, `The bank's permission runs out ${fmtDateTime(f.access_ends_at)}, and new activity stops then. Use Reconnect before that, then open the link or send it to the client.`)
+      : attention ? h('p', { class: 'bf-warn' }, (f.last_error || 'The bank needs the client to log in again.')
       + ' Use Reconnect, then open the link or send it to the client.') : null,
     ...f.accounts.map((fa) => accountRow(fa, accounts, redraw)),
   ], { actions: attention ? [again, sync, remove] : [sync, again, remove] });

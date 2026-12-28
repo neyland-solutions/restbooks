@@ -188,7 +188,9 @@ def firm_clients(conn, firm_id, text="", today=None) -> dict:
     still waiting in the inbox); money_accounts (active bank and card accounts with anything posted through
     month_end); unreconciled_accounts (those not reconciled through month_end) and never_reconciled_accounts;
     reconciled_through_oldest (the earliest date any of them is reconciled through, null when none is);
+    banks_to_reconnect (bank feeds that stopped, or whose permission runs out within a week, as of now);
     last_entry_date."""
+    from . import feeds
     today = _date(today, "today") if today else date.today()
     end = _last_month_end(today)
     rows = audit.rows(conn,
@@ -205,6 +207,7 @@ def firm_clients(conn, firm_id, text="", today=None) -> dict:
         "(select count(*) from acct where acct.book_id = b.id and (acct.through is null or acct.through < %(end)s)) as unreconciled_accounts, "
         "(select count(*) from acct where acct.book_id = b.id and acct.through is null) as never_reconciled_accounts, "
         "(select min(acct.through) from acct where acct.book_id = b.id) as reconciled_through_oldest, "
+        f"(select count(*) from bank_feed where book_id = b.id and {feeds.TO_RECONNECT}) as banks_to_reconnect, "
         "(select max(e.txn_date) from entry e where e.book_id = b.id and e.voided_at is null) as last_entry_date "
         "from book b where b.firm_id = %(firm)s and b.active and b.name ilike %(text)s order by lower(b.name)",
         {"firm": firm_id, "types": list(MONEY_TYPES), "end": end, "text": f"%{text or ''}%"})

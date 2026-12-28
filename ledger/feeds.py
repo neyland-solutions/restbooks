@@ -17,6 +17,8 @@ Flow:
   start_reconnect  makes a hosted link for a connection the bank wants a new login for (many banks ask about once a
                 year). The connection, its accounts and what they feed stay as they are; check_links, Plaid's notice or
                 the daily pass sees that it is done.
+                A bank that gave its permission for a limited time is shown as one to reconnect WARN_DAYS before it
+                runs out (access_ends_at, read at each sync), so it need not stop first.
   remove_feed   ends the connection at Plaid (which also stops Plaid's billing for it).
 
 Each firm that runs RestBooks brings its own Plaid account. Settings, from the environment:
@@ -46,6 +48,7 @@ log = logging.getLogger("ledger.feeds")
 
 PLAID_URLS = {"sandbox": "https://sandbox.plaid.com", "production": "https://production.plaid.com"}
 LINK_DAYS = 7                 # how long a hosted link stays open: Plaid's own default for a link sent by email
+WARN_DAYS = 7                 # how long before a bank's permission runs out it is shown as one to reconnect
 WEBHOOK_PATH = "/plaid/webhook"     # where Plaid tells the hosted app that a link was finished (web/auth.py)
 PAGE = 500                    # transactions per /transactions/sync call (Plaid's most)
 RESTARTS = 3                  # times a sync starts its pages over when the bank changed data mid-way
@@ -164,11 +167,22 @@ def provider():
 
 # ---- reading
 
+# a bank_feed row whose permission is about to run out (it still works), and one a person must reconnect for any reason
+ENDS_SOON = f"(status = 'active' and access_ends_at is not null and access_ends_at <= now() + interval '{WARN_DAYS} days')"
+TO_RECONNECT = f"(status = 'needs_attention' or {ENDS_SOON})"
+
+
+def to_reconnect(conn, book_id) -> list[dict]:
+    """The book's banks a person must reconnect: stopped already (needs_attention) or about to (access_ends_at)."""
+    return audit.rows(conn, f"select id, institution, status, access_ends_at from bank_feed where book_id = %s and {TO_RECONNECT} "
+                            "order by created_at", (book_id,))
+
+
 def list_feeds(conn, firm_id, book_id) -> dict:
     """The book's bank connections, their accounts and what each feeds, and links not yet finished."""
     b = _book(conn, firm_id, book_id)
     feeds = audit.rows(conn,
-        "select id, provider, institution, status, last_sync_at, last_error, created_at from bank_feed "
+        f"select id, provider, institution, status, last_sync_at, last_error, created_at, access_ends_at, {ENDS_SOON} as reconnect_soon from bank_feed "
         "where book_id = %s and status <> 'removed' order by created_at", (b["id"],))
     for f in feeds:
         f["accounts"] = audit.rows(conn,
@@ -262,7 +276,7 @@ def check_links(conn, firm_id, book_id, actor_id, *, dry_run: bool = False, via=
     for ln in links:
         if dry_run and ln["feed_id"]:
             f = _feed(conn, b, ln["feed_id"])
-            found = [{"link_id": ln["id"], "institution": f["institution"], "reconnects": f["id"]}] if _works_again(p, ln["link_token"], f) else []
+            found = [{"link_id": ln["id"], "institution": f["institution"], "reconnects": f["id"]}] if _works_again(p, ln["link_token"], f) is not None else []
         elif dry_run:
             found = [{"link_id": ln["id"], "institution": _institution(r), "accounts": len(r.get("accounts") or [])}
                      for r in _results(p, ln["link_token"])]
@@ -315,22 +329,50 @@ def _finish(conn, firm_id, b, actor_id, p, link_id, via) -> list | None:
         return done
 
 
-def _works_again(p, link_token, f) -> bool:
-    """Whether a reconnect link did its work. The bank is asked, not the link: a person who only had to type a password
+def _access_ends(item):
+    """When the bank's permission runs out, from Plaid's item; None when the bank set no end."""
+    return _when(item.get("consent_expiration_time"))
+
+
+def _item(p, token) -> dict | None:
+    """What Plaid says of a connection, or None when it does not answer: the end date is worth having, never worth
+    failing a sync or a new link for."""
+    try:
+        return p.call("/item/get", {"access_token": token}).get("item") or {}
+    except FeedError as e:
+        log.info("a bank's end date could not be read: %s", e)
+        return None
+
+
+def _renewed(f, ends) -> bool:
+    """Whether the bank's permission now runs longer than the end date on file: somebody logged in again."""
+    return bool(f["access_ends_at"]) and (ends is None or ends > f["access_ends_at"])
+
+
+def _works_again(p, link_token, f) -> dict | None:
+    """Plaid's item once a reconnect link did its work, else None. The bank is asked, not the link: a person who only had to type a password
     sees "Success" while Plaid can still show the link as open and empty. A connection that was working all along
-    (reconnected early) says nothing by working, so there the person must have finished the link without quitting."""
-    if (p.call("/item/get", {"access_token": unseal(f["token_enc"])}).get("item") or {}).get("error"):
-        return False
-    return f["status"] == "needs_attention" or any(
+    (reconnected early) says nothing by working, so there its permission must run longer than before, or the person
+    must have finished the link without quitting."""
+    item = p.call("/item/get", {"access_token": unseal(f["token_enc"])}).get("item") or {}
+    if item.get("error"):
+        return None
+    done = f["status"] == "needs_attention" or _renewed(f, _access_ends(item)) or any(
         s.get("finished_at") and not (s.get("exit") or s.get("on_exit")) for s in _sessions(p, link_token))
+    return item if done else None
 
 
 def _reconnected(conn, firm_id, b, actor_id, p, link_token, feed_id, via) -> list:
-    """Mark a connection as working again once its reconnect link did its work (_works_again); [] until then. The token stays the same, so nothing is traded. The person ticks the accounts to share
-    again: a linked one they left out is marked, since its lines stop without any error."""
+    """Mark a connection as working again once its reconnect link did its work (_works_again); [] until then."""
     f = _feed(conn, b, feed_id)
-    if not _works_again(p, link_token, f):
-        return []
+    item = _works_again(p, link_token, f)
+    return [] if item is None else [_back(conn, firm_id, b, actor_id, p, f, _access_ends(item), via)]
+
+
+def _back(conn, firm_id, b, actor_id, p, f, ends, via) -> dict:
+    """Record that a connection was reconnected. The token stays the same, so nothing is traded. The person ticks the
+    accounts to share again: a linked one they left out is marked, since its lines stop without any error."""
+    feed_id = f["id"]
     accounts = p.call("/accounts/get", {"access_token": unseal(f["token_enc"])}).get("accounts") or []
     for a in accounts:
         _upsert_account(conn, feed_id, a)
@@ -338,11 +380,11 @@ def _reconnected(conn, firm_id, b, actor_id, p, link_token, feed_id, via) -> lis
         "update bank_feed_account set not_shared_since = coalesce(not_shared_since, now()) where feed_id = %s "
         "and not external_id = any(%s) returning case when account_id is not null then trim(name || ' ' || coalesce(mask, '')) end",
         (feed_id, [a.get("account_id") for a in accounts])).fetchall() if r[0]]
-    conn.execute("update bank_feed set status = 'active', last_error = null where id = %s", (feed_id,))
+    conn.execute("update bank_feed set status = 'active', last_error = null, access_ends_at = %s where id = %s", (ends, feed_id))
     conn.execute("update bank_feed_link set finished_at = now() where feed_id = %s and finished_at is null", (feed_id,))
-    audit.record(conn, firm_id, b["id"], actor_id, "reconnect_bank", "bank_feed", feed_id, before={"status": f["status"]},
-                 after={"status": "active", "accounts": len(accounts), "no_longer_shared": left_out}, via=via)
-    return [{"feed_id": feed_id, "institution": f["institution"], "reconnected": True, "no_longer_shared": left_out}]
+    audit.record(conn, firm_id, b["id"], actor_id, "reconnect_bank", "bank_feed", feed_id, before={"status": f["status"], "access_ends_at": f["access_ends_at"]},
+                 after={"status": "active", "access_ends_at": ends, "accounts": len(accounts), "no_longer_shared": left_out}, via=via)
+    return {"feed_id": feed_id, "institution": f["institution"], "reconnected": True, "no_longer_shared": left_out}
 
 
 def _finish_unattended(conn, link) -> list | None:
@@ -407,6 +449,7 @@ def _save_feed(conn, firm_id, b, actor_id, p, result, via):
             "insert into bank_feed (firm_id, book_id, provider, external_id, institution, token_enc, created_by) "
             "values (%s, %s, 'plaid', %s, %s, %s, %s) returning id",
             (firm_id, b["id"], item, _institution(result), seal(token), actor_id)).fetchone()[0]
+    conn.execute("update bank_feed set access_ends_at = %s where id = %s", (_access_ends(_item(p, token) or {}), feed_id))
     accounts = p.call("/accounts/get", {"access_token": token}).get("accounts") or result.get("accounts") or []
     for a in accounts:
         _upsert_account(conn, feed_id, a)
@@ -538,6 +581,7 @@ def _sync_one(conn, firm_id, b, actor_id, p, f, via) -> dict:
     out = {"feed_id": f["id"], "institution": f["institution"]}
     try:
         token = unseal(f["token_enc"])
+        item = _item(p, token)
         added, modified, removed, accounts, cursor = _pull(p, token, f["cursor"])
     except FeedError as e:
         status = "needs_attention" if e.code in ATTENTION else f["status"]
@@ -572,8 +616,12 @@ def _sync_one(conn, firm_id, b, actor_id, p, f, via) -> dict:
         look_at += _modified(conn, firm_id, b, actor_id, t, via)
     for t in removed:
         look_at += _removed(conn, firm_id, b, actor_id, t, via)
-    conn.execute("update bank_feed set cursor = %s, status = 'active', last_error = null, last_sync_at = now() where id = %s",
-                 (cursor, f["id"]))
+    ends = f["access_ends_at"] if item is None else _access_ends(item)
+    conn.execute("update bank_feed set cursor = %s, status = 'active', last_error = null, last_sync_at = now(), access_ends_at = %s "
+                 "where id = %s", (cursor, ends, f["id"]))
+    if item is not None and _renewed(f, ends) and conn.execute(
+            "select 1 from bank_feed_link where feed_id = %s and finished_at is null and expires_at > now()", (f["id"],)).fetchone():
+        _back(conn, firm_id, b, actor_id, p, f, ends, via)       # reconnected early, and this sync saw it before the link was checked
     return {**out, "status": "active", "imported": imported, "not_linked": unlinked, "pending_skipped": pending,
             "before_start_date": early, "look_at": look_at}
 

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from starlette.responses import Response
 
 from ..core import get, post
-from ... import bank, commands as cmd, package, queries, recon, reports
+from ... import bank, commands as cmd, feeds, package, queries, recon, reports
 from ...errors import CommandError
 
 routes = []
@@ -95,7 +95,7 @@ def _pl_card(c, start: date, end: date, label: str) -> dict:
 def dashboard(c):
     """The home page in one call: the book, bank and card balances with what waits in the inbox and how far each is
     reconciled, profit and loss for a month (month=YYYY-MM, default this month) and its fiscal year to date, and what
-    is not reconciled through the last month end."""
+    is not reconciled through the last month end, and the banks a person must reconnect."""
     today = date.today()
     start, end = _month(c.text("month", f"{today:%Y-%m}"))
     b = c.book
@@ -126,6 +126,7 @@ def dashboard(c):
         "pl": {"month": _pl_card(c, start, end, f"{start:%B %Y}"),
                "ytd": _pl_card(c, fy, end, "Year to date" if fy.month == 1 else "Fiscal year to date")},
         "readiness": {"through": last_month_end, **package.readiness(c.conn, c.book_id, last_month_end)},
+        "banks_to_reconnect": feeds.to_reconnect(c.conn, c.book_id),
         "recent": queries.audit_log(c.conn, c.firm_id, c.book_id, 8),
     }
 

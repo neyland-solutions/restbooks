@@ -56,7 +56,7 @@ mcp = MCPServer("restbooks", instructions=(
     "Bank feeds (Plaid): start_bank_link makes a link a person opens to log in to their bank; check_bank_links saves the "
     "connection; link_bank_feed_account sends each bank account to a ledger account from a start date; sync_bank_feeds "
     "pulls new activity into the inbox (also daily); list_bank_feeds shows status; reconnect_bank_feed makes a link to log "
-    "a bank that needs_attention in again; remove_bank_feed ends one. "
+    "a bank that needs_attention, or is due to (reconnect_soon), in again; remove_bank_feed ends one. "
     "Bank rules (list_bank_rules, add_bank_rule, update_bank_rule, move_bank_rule, set_bank_rule_active, delete_bank_rule) only "
     "suggest a category for lines that match; they never post. "
     "Reconciliation: start_reconciliation (statement date and ending balance) clears what the bank feed proves; "
@@ -241,7 +241,8 @@ def firm_clients(text: str = "") -> dict:
     """The firm's client list, as the firm home and client list screens show it. month_end is the last month end.
     Per client: closed_through, to_review (bank and card lines waiting in the inbox), money_accounts (active bank and
     card accounts with anything posted through month_end), unreconciled_accounts (not reconciled through month_end),
-    never_reconciled_accounts, reconciled_through_oldest and last_entry_date."""
+    never_reconciled_accounts, reconciled_through_oldest, banks_to_reconnect (bank feeds that stopped, or whose
+    permission runs out within a week: list_bank_feeds, then reconnect_bank_feed) and last_entry_date."""
     return queries.firm_clients(_conn(), _who()[0], text)
 
 
@@ -688,7 +689,8 @@ def list_bank_feeds(book: str) -> dict:
     """The book's bank feed connections (Plaid): each bank, its status (active, needs_attention when the client must
     log in again), when it last synced, and its accounts with the ledger account each feeds and from what date; also
     links made but not finished (reconnects names the bank a link logs in again). not_shared_since on an account: the
-    person left it out when reconnecting, so nothing arrives for it. set_up is false when the server has no Plaid keys."""
+    person left it out when reconnecting, so nothing arrives for it. access_ends_at is when the bank's permission runs out
+    (null: no end set); reconnect_soon is true in its last week: reconnect_bank_feed before then keeps it from stopping. set_up is false when the server has no Plaid keys."""
     return feeds.list_feeds(_conn(), _who()[0], _book(book))
 
 
@@ -708,7 +710,7 @@ def start_bank_link(book: str, dry_run: bool = True) -> dict:
 @mcp.tool()
 @refusing
 def reconnect_bank_feed(book: str, feed_id: str, dry_run: bool = True) -> dict:
-    """Make a Plaid hosted link that logs an existing bank connection in again, for one that needs_attention (feed_id from
+    """Make a Plaid hosted link that logs an existing bank connection in again, for one that needs_attention or reconnect_soon (feed_id from
     list_bank_feeds). A person opens it (staff, or the client it is sent to); it stays open for seven days. The
     accounts keep feeding the same ledger accounts. A hosted server sees by itself that it is done; elsewhere
     check_bank_links. Then sync_bank_feeds brings in what was missed."""

@@ -2,7 +2,7 @@
 //
 //   #/clients                the list (GET /api/firm/clients, the firm_clients tool)
 //   #/clients?add=1          opens the Add client drawer (POST /api/books, the add_book tool)
-//   #/clients?show=review    starts on a filter: review, unrec or open
+//   #/clients?show=review    starts on a filter: review, unrec, banks or open
 
 import { api } from '/static/api.js';
 import { h, add, table, button, icon, input, select, field, formDrawer, menu, load, href, link, fmtDate, monthLabel, closedLabel, plural,
@@ -39,7 +39,7 @@ export async function render(el, ctx) {
   const holder = h('div', { class: 'client-list' });
   const chipRow = h('div', { class: 'fchips', role: 'group', 'aria-label': 'Filter' });
   const search = input({ type: 'search', placeholder: 'Search by name', 'aria-label': 'Search clients' });
-  let chip = ['review', 'unrec', 'open'].includes(ctx.query.show) ? ctx.query.show : 'all';
+  let chip = ['review', 'unrec', 'banks', 'open'].includes(ctx.query.show) ? ctx.query.show : 'all';
   let grid = null;
   let data = null;
 
@@ -47,6 +47,7 @@ export async function render(el, ctx) {
     ['all', 'All', () => true],
     ['review', 'Lines to review', (c) => c.to_review > 0],
     ['unrec', 'Not reconciled', (c) => c.unreconciled_accounts > 0],
+    ['banks', 'Banks to reconnect', (c) => c.banks_to_reconnect > 0],
     ['open', `Not closed through ${monthLabel(data.month_end)}`, (c) => !c.closed_through || c.closed_through < data.month_end],
   ];
   function apply() {
@@ -61,7 +62,8 @@ export async function render(el, ctx) {
     { label: 'Client overview', href: href('overview', { client: c.id }) },
     { label: 'Bank transactions', href: href('banking', { client: c.id }), hint: c.to_review ? `${c.to_review} to review` : '' },
     { label: 'Reconcile', href: href('reconcile', { client: c.id }) },
-  ], { align: 'right' });
+    c.banks_to_reconnect ? { label: 'Bank connections', href: href('banking/feeds', { client: c.id }), hint: `${c.banks_to_reconnect} to reconnect` } : null,
+  ].filter(Boolean), { align: 'right' });
 
   const draw = () => load(holder, () => api.get('/api/firm/clients'), (d) => {
     data = d;
