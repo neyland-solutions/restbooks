@@ -110,7 +110,7 @@ banks), and apply for Production when ready. Set `PLAID_CLIENT_ID`, `PLAID_SECRE
 `LEDGER_FEED_KEY` (see Settings). Make the key with `python -m ledger feeds new-key` and keep it with the other
 secrets: it encrypts the stored bank connections, and losing it means every bank must be linked again.
 
-1. **Connect a bank** (Bank transactions > Bank connections, or `start_bank_link`) makes a Plaid hosted link. Open
+1. **Connect a bank** (Bank connections in the left menu, or `start_bank_link`) makes a Plaid hosted link. Open
    it yourself or send it to the client: the bank login happens on Plaid's page, never in RestBooks. The link
    stays open for seven days.
 2. When the person finishes, the connection is saved and the bank's accounts are listed. A hosted site (an https
