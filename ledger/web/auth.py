@@ -306,11 +306,10 @@ def login_url(target: str = "/") -> str:
     return "/login" if target == "/" else "/login?" + urlencode({"next": target})
 
 
-def mfa_url(target: str = "/", **more) -> str:
+def mfa_url(target: str = "/") -> str:
     """The code page, and where to go after it."""
     target = safe_next(target)
-    query = {**({} if target == "/" else {"next": target}), **more}
-    return "/mfa" + ("?" + urlencode(query) if query else "")
+    return "/mfa" + ("" if target == "/" else "?" + urlencode({"next": target}))
 
 
 def client_address(request: Request, settings: Settings) -> str:

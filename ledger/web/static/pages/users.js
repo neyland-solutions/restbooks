@@ -114,7 +114,7 @@ async function resetLink(s, onSaved) {
 
 async function resetMfa(s, onSaved) {
   const yes = await confirmDialog({ title: `Reset ${s.name}'s authenticator?`,
-    message: `For someone who lost their phone and their recovery codes. Make sure it is really ${s.name} asking. Their open sessions and connected apps end, and two-step sign-in is off for them until they set it up again.`,
+    message: `For someone who lost their phone. Make sure it is really ${s.name} asking. Their open sessions and connected apps end, and two-step sign-in is off for them until they set it up again.`,
     confirmLabel: 'Reset authenticator', danger: true });
   if (!yes) return;
   try {

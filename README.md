@@ -333,7 +333,7 @@ Who may sign in, from the command line (run where `LEDGER_DATABASE_URL` points a
     python -m ledger staff --firm "<firm>" --name "<name>" --email <address>  add the person, or change their address
     python -m ledger staff --firm "<firm>" --name "<name>" --off              turn off (ends their sessions); --on turns back on
     python -m ledger staff --firm "<firm>" --name "<name>" --reset-link       forget the linked account, keep the address
-    python -m ledger staff --firm "<firm>" --name "<name>" --reset-mfa        lost phone and recovery codes: they can set up a new authenticator
+    python -m ledger staff --firm "<firm>" --name "<name>" --reset-mfa        lost phone: they can set up a new authenticator
     python -m ledger staff --firm "<firm>" --name "<name>" --role admin       make them an admin; --role staff: not
     python -m ledger staff --firm "<firm>" --two-step bank-links              who needs an authenticator code: optional, bank-links or everyone
 
@@ -370,16 +370,15 @@ A change takes effect at once, for sessions already open too. No agent or connec
 - Until someone who owes a code has entered it, their session reaches the code page and sign-out and nothing else: not a page, not `/api`, not the
   consent page of a connector, not a bank link. One guard decides that for every path (`auth.Hosted`). It waits 30
   minutes at most, and a right code gives the session a new token.
-- Turning it on shows a QR code to scan, then ten recovery codes, once. Each signs the person in once. Turning it off
-  takes one more code.
+- Turning it on shows a QR code to scan and asks for the first code. Turning it off takes one more code.
 - Whoever gets into a person's mailbox, Google account or open session before that person has set up an authenticator
   could set up their own. Manage users shows who has one; have people who connect banks set theirs up early.
 - A code works once. Five wrong ones end the sign-in; ten in an hour lock that person out until the hour is over.
-- Lost phone: use a recovery code. Lost both: another admin uses **Reset authenticator** on Manage users, or
+- Lost phone: another admin uses **Reset authenticator** on Manage users, or
   `staff --reset-mfa` on the command line. That ends the person's sessions and connectors, and it is off for
   them until they set it up again. No agent or connector tool can do it.
-- Secrets are encrypted with `LEDGER_MFA_KEY`; recovery codes are kept as keyed hashes. Turning on and off, resets, lockouts,
-  used recovery codes, wrong codes and a changed setting are audit rows, without the codes.
+- Secrets are encrypted with `LEDGER_MFA_KEY`. Turning on and off, resets, lockouts,
+  wrong codes and a changed setting are audit rows, without the codes.
 - Agent tokens and the command line are not sign-ins by a person and are not asked for a code.
 
 ### Agents over HTTP

@@ -14,20 +14,20 @@ An admin changes it on Firm settings, in a session that entered a code, or from 
 (staff --two-step). No agent or connector tool does.
 
 - A session that owes a code can reach the code page and sign out, nothing else, for signin.PENDING_MINUTES (auth.Hosted).
-- To turn it on, the person scans a QR code, enters a code to show it worked, and is shown RECOVERY_CODES
-  recovery codes once. The secret belongs to that browser's session until it is confirmed.
+- To turn it on, the person scans a QR code and enters a code to show it worked. The secret belongs to that browser's
+  session until it is confirmed.
 - A right code gives the session a new token, so a cookie seen before the code is worth nothing after it.
 - A code works once. SESSION_TRIES wrong ones end the session; PERSON_TRIES in an hour refuse that person until the
   hour is over, right code or not.
-- An admin (Manage users) or the command line (staff --reset-mfa) can reset a person who lost their phone and codes.
+- An admin (Manage users) or the command line (staff --reset-mfa) can reset a person who lost their phone.
   That ends their sessions and connectors, and they can enroll again. No agent or connector tool does this.
 
-Secrets are encrypted with LEDGER_MFA_KEY (32 random bytes, base64: `python -m ledger mfa-key`), and recovery codes are
-kept as hashes keyed with it. Without the key nobody can turn two-step sign-in on, and where a code is needed the answer
+Secrets are encrypted with LEDGER_MFA_KEY (32 random bytes, base64: `python -m ledger mfa-key`).
+Without the key nobody can turn two-step sign-in on, and where a code is needed the answer
 is no. Losing it means everyone who had it on must be reset and enroll again.
 
 Like sessions, these are access records, so they are written here and not in ledger/commands.py. Enrolling, turning off, a reset,
-a lockout, a used recovery code, refused codes and a changed setting leave audit rows, never with a code or secret in them.
+a lockout, refused codes and a changed setting leave audit rows, never with a code or secret in them.
 """
 import base64
 import binascii
@@ -47,9 +47,6 @@ DIGITS = 6
 DRIFT_STEPS = 1               # a code from one step earlier or later is taken: clocks differ
 SESSION_TRIES = 5
 PERSON_TRIES = 10             # in an hour (signin.AUDIT_SECONDS)
-RECOVERY_CODES = 10
-RECOVERY_CHARS = 10
-ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"     # no 0, 1, I, L, O or U: read off paper
 POLICIES = ("optional", "bank_links", "everyone")
 NO_KEY = "Two-step sign-in is not set up on this site: whoever runs it sets LEDGER_MFA_KEY first."
 
@@ -136,14 +133,6 @@ def _digits(code) -> str:
     return code if len(code) == DIGITS and code.isascii() and code.isdigit() else ""
 
 
-def _clean_recovery(code) -> str:
-    return "".join(ch for ch in (code or "").upper() if ch.isalnum())
-
-
-def _recovery_hash(actor_id, code) -> str:
-    return hmac.new(key(), f"recovery:{actor_id}:{_clean_recovery(code)}".encode(), hashlib.sha256).hexdigest()
-
-
 # ---- a session on its way through the code page
 
 def _waiting(conn, token) -> dict | None:
@@ -157,13 +146,13 @@ def _waiting(conn, token) -> dict | None:
         f"and (not {signin.OWES} or s.created_at > now() - make_interval(mins => %s)) for update of s", (signin._hash(token), signin.PENDING_MINUTES))
 
 
-def _passed(conn, session: dict, how: str) -> str:
+def _passed(conn, session: dict) -> str:
     """The code was right: the session counts from here on, under a new token, which is returned."""
     token = secrets.token_urlsafe(32)
     conn.execute("update staff_session set token_hash = %s, mfa_at = now(), mfa_tries = 0, mfa_pending_enc = null, last_seen_at = now() "
                  "where id = %s", (signin._hash(token), session["id"]))
     audit.record(conn, session["firm_id"], None, session["actor_id"], "session.mfa_passed", "staff_session", session["id"],
-                 after={"with": how}, via="signin")
+                 after={"with": "authenticator"}, via="signin")
     return token
 
 
@@ -185,65 +174,56 @@ def enrolling(conn, token) -> bytes | None:
         return secret
 
 
-def enroll(conn, token, code) -> tuple[str, str | None, list[str]]:
-    """Finish enrolling with a code from the app: ('ok', the session's new token, the recovery codes, shown once). Or
-    ('wrong' | 'gone' | 'enrolled', None, []); 'enrolled' means another browser got there first."""
+def enroll(conn, token, code) -> tuple[str, str | None]:
+    """Finish enrolling with a code from the app: ('ok', the session's new token), or ('wrong' | 'gone' | 'enrolled', None);
+    'enrolled' means another browser got there first."""
     with conn.transaction():
         s = _waiting(conn, token)
         if s is None:
-            return "gone", None, []
+            return "gone", None
         actor = s["actor_id"]
         if enrolled(conn, actor):
-            return "enrolled", None, []
+            return "enrolled", None
         if s["mfa_pending_enc"] is None:
-            return "gone", None, []
+            return "gone", None
         secret = _unseal(s["mfa_pending_enc"], actor)
         step = _step_of(secret, _digits(code))
         if step is None:
-            return "wrong", None, []
+            return "wrong", None
         if conn.execute("insert into actor_mfa (actor_id, firm_id, secret_enc, last_step) values (%s, %s, %s, %s) "
                         "on conflict (actor_id) do nothing", (actor, s["firm_id"], _seal(secret, actor), step)).rowcount == 0:
-            return "enrolled", None, []
-        codes = ["".join(secrets.choice(ALPHABET) for _ in range(RECOVERY_CHARS)) for _ in range(RECOVERY_CODES)]
-        for c in codes:
-            conn.execute("insert into mfa_recovery_code (actor_id, code_hash) values (%s, %s)", (actor, _recovery_hash(actor, c)))
-        audit.record(conn, s["firm_id"], None, actor, "staff.mfa_enrolled", "actor", actor, after={"recovery_codes": len(codes)}, via="signin")
-        return "ok", _passed(conn, s, "authenticator"), [f"{c[:5]}-{c[5:]}" for c in codes]
+            return "enrolled", None
+        audit.record(conn, s["firm_id"], None, actor, "staff.mfa_enrolled", "actor", actor, after={"enrolled": True}, via="signin")
+        return "ok", _passed(conn, s)
 
 
 def check(conn, token, code) -> tuple[str, str | None]:
-    """Take a code from the app, or a recovery code, for a waiting session: ('ok', the session's new token), or
+    """Take a code from the app for a waiting session: ('ok', the session's new token), or
     ('wrong' | 'ended' | 'locked' | 'gone' | 'not_enrolled', None). 'ended': that was one wrong code too many and the
     session is deleted."""
     with conn.transaction():
         s = _waiting(conn, token)
         if s is None:
             return "gone", None
-        outcome, how = _take(conn, s, code)
-        return outcome, _passed(conn, s, how) if outcome == "ok" else None
+        outcome = _take(conn, s, code)
+        return outcome, _passed(conn, s) if outcome == "ok" else None
 
 
-def _take(conn, s: dict, code) -> tuple[str, str | None]:
-    """Use up a code of the person of session s: ('ok', what it was), or why not (check). The person's row is locked, so
+def _take(conn, s: dict, code) -> str:
+    """Use up a code of the person of session s: 'ok', or why not (check). The person's row is locked, so
     guesses made at the same moment are counted one by one."""
     actor = s["actor_id"]
     m = audit.one(conn, "select secret_enc, last_step from actor_mfa where actor_id = %s for update", (actor,))
     if m is None:
-        return "not_enrolled", None
+        return "not_enrolled"
     if signin.hits(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS) >= PERSON_TRIES:
-        return "locked", None
+        return "locked"
     digits = _digits(code)
     if digits:
         step = _step_of(_unseal(m["secret_enc"], actor), digits, m["last_step"])
         if step is not None:
             conn.execute("update actor_mfa set last_step = %s where actor_id = %s", (step, actor))
-            return "ok", "authenticator"
-    elif len(_clean_recovery(code)) == RECOVERY_CHARS:
-        if conn.execute("update mfa_recovery_code set used_at = now() where actor_id = %s and code_hash = %s and used_at is null",
-                        (actor, _recovery_hash(actor, code))).rowcount == 1:
-            left = conn.execute("select count(*) from mfa_recovery_code where actor_id = %s and used_at is null", (actor,)).fetchone()[0]
-            audit.record(conn, s["firm_id"], None, actor, "staff.mfa_recovery_used", "actor", actor, after={"codes_left": left}, via="signin")
-            return "ok", "recovery code"
+            return "ok"
     # Wrong. Counted for the person as well, so a new session does not start the count again.
     wrong = signin.hit(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS)
     signin.refused(conn, "wrong_mfa_code", [{"firm_id": s["firm_id"], "id": actor}], email=s["email"])
@@ -253,9 +233,9 @@ def _take(conn, s: dict, code) -> tuple[str, str | None]:
         conn.execute("delete from staff_session where id = %s", (s["id"],))
         audit.record(conn, s["firm_id"], None, actor, "session.revoked", "actor", actor, before={"sessions": 1},
                      after={"why": f"{SESSION_TRIES} wrong authenticator codes"}, via="signin")
-        return "ended", None
+        return "ended"
     conn.execute("update staff_session set mfa_tries = mfa_tries + 1 where id = %s", (s["id"],))
-    return "locked" if wrong >= PERSON_TRIES else "wrong", None
+    return "locked" if wrong >= PERSON_TRIES else "wrong"
 
 
 # ---- turning it off, and what the firm asks for
@@ -273,13 +253,13 @@ def turn_off(conn, token, code) -> str:
             return "gone"
         if s["mfa_policy"] == "everyone":
             return "required"
-        outcome, how = _take(conn, s, code)
+        outcome = _take(conn, s, code)
         if outcome == "ok":
             actor = s["actor_id"]
             conn.execute("delete from actor_mfa where actor_id = %s", (actor,))
             conn.execute("update staff_session set mfa_at = null, mfa_tries = 0 where actor_id = %s", (actor,))
             audit.record(conn, s["firm_id"], None, actor, "staff.mfa_turned_off", "actor", actor, before={"enrolled": True},
-                         after={"enrolled": False, "with": how}, via="signin")
+                         after={"enrolled": False, "with": "authenticator"}, via="signin")
         return outcome
 
 
@@ -313,7 +293,7 @@ def check_bank_link(mfa_at, policy: str) -> None:
 # ---- reset
 
 def reset(conn, firm_id, actor_id, name, *, via=None) -> dict:
-    """Forget a staff member's authenticator and recovery codes and end their sessions and connectors. Two-step sign-in
+    """Forget a staff member's authenticator and end their sessions and connectors. Two-step sign-in
     is then off for them until they set it up again (at their next sign-in, if the firm asks it of everyone). actor_id
     is who did it."""
     from . import oauth

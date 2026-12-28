@@ -122,7 +122,7 @@ def main() -> None:
         time.sleep(1)
     kept["step"] = int(time.time()) // 30
     status, _, body = call("/mfa/enroll" if first else "/mfa/check", {"code": app_code(kept["secret"], kept["step"]), "next": "/"})
-    if status != 200 or (first and "recovery codes" not in body):
+    if status != 200:
         fail(f"the authenticator code (status {status})")
     a.authenticator.write_text(json.dumps(kept), encoding="utf-8")
     print("ok  authenticator " + ("set up" if first else "code taken"))

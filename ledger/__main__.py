@@ -14,7 +14,7 @@ For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL wh
     python -m ledger staff --firm "<firm name>" --name "<person>" --email <address>     add a staff member, or set their sign-in email
     python -m ledger staff --firm "<firm name>" --name "<person>" --off                 turn a staff member off (--on: back on)
     python -m ledger staff --firm "<firm name>" --name "<person>" --reset-link          forget the account linked at their first sign-in
-    python -m ledger staff --firm "<firm name>" --name "<person>" --reset-mfa           lost phone and recovery codes: they can set up a new authenticator
+    python -m ledger staff --firm "<firm name>" --name "<person>" --reset-mfa           lost phone: they can set up a new authenticator
     python -m ledger staff --firm "<firm name>" --two-step optional|bank-links|everyone  where a code from an authenticator is needed (ledger/mfa.py)
     python -m ledger staff --firm "<firm name>" --name "<person>" --role admin          make them an admin (--role staff: not)
     python -m ledger staff --firm "<firm name>"                                         list staff and their sign-in emails
@@ -322,7 +322,7 @@ def main(argv):
     turn.add_argument("--off", action="store_true", help="turn the staff member off: their sessions end and they cannot sign in")
     turn.add_argument("--on", action="store_true", help="turn them back on")
     p.add_argument("--reset-link", action="store_true", help="forget the account linked at their first sign-in (their sessions end; the next sign-in links afresh)")
-    p.add_argument("--reset-mfa", action="store_true", help="forget their authenticator and recovery codes: sessions and connectors end, and they can set up a new one")
+    p.add_argument("--reset-mfa", action="store_true", help="forget their authenticator: sessions and connectors end, and they can set up a new one")
     p.add_argument("--two-step", choices=("optional", "bank-links", "everyone"), help="for the whole firm: who needs an authenticator code. "
                    "optional: only people who turned it on; bank-links: also anyone connecting a bank; everyone: at every sign-in")
     p.add_argument("--role", choices=("admin", "staff"), help="admin: may see and change the firm's users; staff: may not")

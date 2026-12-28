@@ -44,7 +44,7 @@ def set_staff(c):
 
 @post(routes, "/api/firm/staff/reset-mfa")
 def reset_mfa(c):
-    """Forget the authenticator and recovery codes of someone who lost them ({"name"}). Their sessions and connectors end,
+    """Forget the authenticator of someone who lost their phone ({"name"}). Their sessions and connectors end,
     and two-step sign-in is off for them until they set it up again. Dry run unless dry_run is false. Not for oneself: another admin, or
     the command line, can. There is no agent tool for this, on purpose: it takes a person."""
     c.need_admin()

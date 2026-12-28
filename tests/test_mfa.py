@@ -1,5 +1,5 @@
 """The authenticator code of two-step sign-in (ledger/mfa.py, ledger/web/mfa_http.py): a session that owes one is
-refused everywhere, how a person enrolls and recovers, the limits on guessing, resets, and what it means for
+refused everywhere, how a person enrolls, the limits on guessing, resets, and what it means for
 connectors and bank links. The firms here ask everyone for a code; turning it on by choice is in test_mfa_optional.py.
 Made-up people and data only."""
 import re
@@ -38,13 +38,13 @@ def half(s, who="a", browser=None):
 
 
 def enroll(s, who="a"):
-    """Enroll a person: (browser, secret, recovery codes)."""
+    """Enroll a person: (browser, secret)."""
     browser = s["new_browser"]()
     assert hand_in(s, s["neon"].token(s[who]["user"]), browser).status_code == 200
     secret = shown_secret(browser.get("/mfa"))
     r = browser.post("/mfa/enroll", data={"code": app_code(secret)}, headers=HERE)
-    assert r.status_code == 200, r.text
-    return browser, secret, re.findall(r"<li><code>([A-Z0-9]{5}-[A-Z0-9]{5})</code></li>", r.text)
+    assert r.status_code == 303, r.text
+    return browser, secret
 
 
 def send(browser, code, **more):
@@ -157,7 +157,7 @@ def test_banks_and_connectors_are_out_of_reach_before_the_code(conn, site, plaid
 
 
 def test_a_session_from_before_two_step_sign_in_must_enter_a_code_too(conn, site):
-    http, _, _ = enroll(site)
+    http, _ = enroll(site)
     conn.execute("update staff_session set mfa_at = null where actor_id = %s", (site["a"]["staff"],))
     assert http.get("/api/books").status_code == 401 and http.get("/").headers["location"].startswith("/mfa")
 
@@ -174,7 +174,7 @@ def test_a_session_waits_for_its_code_only_so_long(conn, site):
 
 # ---- enrolling
 
-def test_enrolling_shows_a_qr_code_and_recovery_codes_once_and_changes_the_session(conn, site):
+def test_enrolling_shows_a_qr_code_and_changes_the_session(conn, site):
     a, http = site["a"], half(site)
     page = http.get("/mfa", params={"next": "/#/reports"})
     assert page.status_code == 200 and "<svg" in page.text and "<script" not in page.text and page.headers["cache-control"] == "no-store"
@@ -185,8 +185,7 @@ def test_enrolling_shows_a_qr_code_and_recovery_codes_once_and_changes_the_sessi
     r = http.post("/mfa/enroll", data={"code": wrong_for(secret)}, headers=HERE)
     assert r.status_code == 400 and "not right" in r.text and shown_secret(r) == secret and http.get("/api/books").status_code == 401
     r = http.post("/mfa/enroll", data={"code": app_code(secret), "next": "/#/reports"}, headers=HERE)
-    codes = re.findall(r"<code>([A-Z0-9]{5}-[A-Z0-9]{5})</code>", r.text)
-    assert r.status_code == 200 and len(set(codes)) == mfa.RECOVERY_CODES and 'href="/#/reports"' in r.text and r.headers["cache-control"] == "no-store"
+    assert r.status_code == 303 and r.headers["location"] == "/#/reports" and r.headers["cache-control"] == "no-store"       # straight on: no page in between
     cookie = r.headers["set-cookie"]
     assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"))
     after = http.cookies.get(COOKIE)
@@ -194,19 +193,19 @@ def test_enrolling_shows_a_qr_code_and_recovery_codes_once_and_changes_the_sessi
     old = site["new_browser"]()
     assert old.get("/api/books", headers={"cookie": f"{COOKIE}={before}"}).status_code == 401       # a cookie seen before the code is worth nothing
     assert http.get("/mfa").headers["location"] == "/"                                                    # done: nothing more to show
-    # Nothing readable is kept: not the secret, not the recovery codes, in no table a backup would hold.
-    kept = str([conn.execute(f"select array_agg(row_to_json(t)::text) from {t} t").fetchone() for t in ("actor_mfa", "mfa_recovery_code", "staff_session", "audit_event")])
-    for hidden in (mfa.secret_text(secret), secret.hex(), *codes, *(c.replace("-", "") for c in codes)):
+    # The secret is kept nowhere readable, in no table a backup would hold.
+    kept = str([conn.execute(f"select array_agg(row_to_json(t)::text) from {t} t").fetchone() for t in ("actor_mfa", "staff_session", "audit_event")])
+    for hidden in (mfa.secret_text(secret), secret.hex()):
         assert hidden not in kept
     assert conn.execute("select mfa_pending_enc from staff_session where actor_id = %s and mfa_at is not null", (a["staff"],)).fetchone()[0] is None
-    assert audit_rows(conn, a["firm"], "staff.mfa_enrolled")[0]["after"] == {"recovery_codes": 10}
+    assert audit_rows(conn, a["firm"], "staff.mfa_enrolled")[0]["after"] == {"enrolled": True}
     assert audit_rows(conn, a["firm"], "session.mfa_passed")[0]["after"] == {"with": "authenticator"}
 
 
 def test_only_the_first_browser_enrolls(site):
     first, second = half(site), half(site)
     one, two_ = shown_secret(first.get("/mfa")), shown_secret(second.get("/mfa"))
-    assert first.post("/mfa/enroll", data={"code": app_code(one)}, headers=HERE).status_code == 200
+    assert first.post("/mfa/enroll", data={"code": app_code(one)}, headers=HERE).status_code == 303
     assert second.post("/mfa/enroll", data={"code": app_code(two_)}, headers=HERE).headers["location"] == "/mfa"
     page = second.get("/mfa")
     assert "<svg" not in page.text and "6-digit code from your authenticator app" in page.text and second.get("/api/books").status_code == 401
@@ -218,7 +217,7 @@ def test_the_code_page_is_for_this_site_only(site):
     for headers in ({"origin": "https://evil.made-up.invalid"}, {}):
         assert http.post("/mfa/enroll", data={"code": app_code(secret)}, headers=headers).status_code == 403
     r = http.post("/mfa/enroll", data={"code": app_code(secret), "next": "https://evil.made-up.invalid/"}, headers=HERE)
-    assert r.status_code == 200 and "evil" not in r.text
+    assert r.status_code == 303 and r.headers["location"] == "/"
     assert http.get("/mfa", params={"next": "//evil.made-up.invalid"}).headers["location"] == "/"
 
 
@@ -231,7 +230,7 @@ def test_leaving_the_code_page_ends_the_session(conn, site):
 # ---- entering codes
 
 def test_a_code_works_once(conn, site):
-    _, secret, _ = enroll(site)
+    _, secret = enroll(site)
     fresh_clock(conn, site["a"])
     one, other, code = half(site), half(site), app_code(secret)
     assert send(one, code, next="/#/bank").headers["location"] == "/#/bank"
@@ -245,7 +244,7 @@ def test_a_code_works_once(conn, site):
 
 def test_wrong_codes_end_the_session_and_then_lock_the_person_for_the_hour(conn, site):
     a = site["a"]
-    _, secret, codes = enroll(site)
+    _, secret = enroll(site)
     fresh_clock(conn, a)
     conn.execute("delete from staff_session where actor_id = %s", (a["staff"],))
     bad = wrong_for(secret)
@@ -259,9 +258,8 @@ def test_wrong_codes_end_the_session_and_then_lock_the_person_for_the_hour(conn,
         r = send(http, bad)
     assert r.status_code == 429
     http = half(site)
-    for code in (app_code(secret), codes[0]):
-        r = send(http, code)
-        assert r.status_code == 429 and "Wait an hour" in r.text and http.get("/api/books").status_code == 401
+    r = send(http, app_code(secret))
+    assert r.status_code == 429 and "Wait an hour" in r.text and http.get("/api/books").status_code == 401
     assert len(audit_rows(conn, a["firm"], "staff.mfa_locked")) == 1 and len(audit_rows(conn, a["firm"], "session.revoked")) >= 1
     refusals = audit_rows(conn, a["firm"], "signin.refused")
     assert refusals and all(x["after"]["reason"] == "wrong_mfa_code" for x in refusals) and bad not in str(refusals)
@@ -270,26 +268,6 @@ def test_wrong_codes_end_the_session_and_then_lock_the_person_for_the_hour(conn,
     sign_in(site, "a_clerk", site["new_browser"]())
     conn.execute("delete from signin_rate where kind = 'mfa_failed'")
     assert send(http, app_code(secret)).status_code == 303 and http.get("/api/books").status_code == 200
-
-
-def test_a_recovery_code_signs_in_once(conn, site):
-    a = site["a"]
-    _, _, codes = enroll(site)
-    http = half(site)
-    page = http.get("/mfa", params={"recovery": "1"})
-    assert "Recovery code" in page.text
-    assert send(http, codes[0].lower().replace("-", " "), recovery="1").status_code == 303 and http.get("/api/books").status_code == 200
-    assert audit_rows(conn, a["firm"], "staff.mfa_recovery_used")[0]["after"] == {"codes_left": 9}
-    assert audit_rows(conn, a["firm"], "session.mfa_passed")[0]["after"] == {"with": "recovery code"} or \
-        {"with": "recovery code"} in [x["after"] for x in audit_rows(conn, a["firm"], "session.mfa_passed")]
-    again = half(site)
-    r = send(again, codes[0], recovery="1")
-    assert r.status_code == 400 and "used before" in r.text and again.get("/api/books").status_code == 401
-    assert send(again, codes[1]).status_code == 303
-    # One person's recovery code is nobody else's.
-    enroll(site, "b")
-    other = half(site, "b")
-    assert send(other, codes[2]).status_code == 400
 
 
 def test_a_changed_key_refuses_and_says_who_to_ask(conn, site, monkeypatch):
@@ -333,7 +311,7 @@ def test_an_admin_resets_someone_who_then_enrolls_again(conn, site):
 
 def test_the_command_line_resets_and_makes_a_key(conn, site, capsys):
     a = site["a"]
-    http, _, _ = enroll(site)
+    http, _ = enroll(site)
     capsys.readouterr()
     assert main(["staff", "--firm", a["firm_name"], "--name", a["staff_name"], "--reset-mfa"]) == 0
     assert "authenticator" in capsys.readouterr().out and http.get("/api/books").status_code == 401
@@ -398,7 +376,7 @@ def test_agents_get_an_address_of_this_site_and_nothing_to_reset_with(conn, site
 def test_two_guesses_at_the_same_moment_count_as_two(conn, site):
     import threading
     a = site["a"]
-    _, secret, _ = enroll(site)
+    _, secret = enroll(site)
     browsers, bad = [half(site) for _ in range(4)], wrong_for(secret)
 
     def guess(token):

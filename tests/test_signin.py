@@ -162,7 +162,7 @@ def enter_code(browser, email, next="/", origin=SITE):
                                     "returning a.id, m.secret_enc", (email,)).fetchone()
         secret = mfa._unseal(sealed, who)
     r = browser.post("/mfa/enroll" if first else "/mfa/check", data={"code": app_code(secret), "next": next}, headers={"origin": origin})
-    assert r.status_code == (200 if first else 303), r.text
+    assert r.status_code == 303, r.text
     return r
 
 

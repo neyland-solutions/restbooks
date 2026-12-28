@@ -6,9 +6,9 @@ Plain forms, no script, like the emailed-code pages (auth.open_routes). These pa
 session that owes a code reaches nothing else; each one looks up the session itself. The posts must come from a page of
 this site (auth.Hosted checks the Origin of every write).
 
-    GET  /mfa           the code form (?recovery=1: for a recovery code), or the QR code when nothing is set up yet
+    GET  /mfa           the code form, or the QR code when nothing is set up yet
     POST /mfa/check     code, next
-    POST /mfa/enroll    code, next; answers with the recovery codes, shown this once
+    POST /mfa/enroll    code, next
     GET  /mfa/off       ask for one more code to turn it off for oneself
     POST /mfa/off       code
     POST /mfa/leave     give up: the session ends and the sign-in page opens
@@ -29,7 +29,6 @@ from . import auth
 
 HERE = pathlib.Path(__file__).resolve().parent
 WRONG = "That code is not right. Codes change every 30 seconds and each works once: wait for the next one and try again."
-WRONG_RECOVERY = "That recovery code is not right, or it was used before."
 LOCKED = "Too many wrong codes. Wait an hour, then sign in again, or ask the firm's administrator."
 ENDED = "Too many wrong codes, so this sign-in has ended. Sign in again."
 UNREADABLE = "Your authenticator cannot be checked just now. Ask the firm's administrator."
@@ -53,20 +52,16 @@ def routes(settings: "auth.Settings") -> list[Route]:
         return ('<form class="again" method="post" action="/mfa/leave"><button class="signin-link" type="submit">'
                 'Sign in as someone else</button></form>')
 
-    def code_input(label: str, recovery: bool = False) -> str:
-        kind = ('autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"' if recovery else
-                f'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{{mfa.DIGITS},{mfa.DIGITS + 2}}}" maxlength="{mfa.DIGITS + 2}"')
-        return f'<label for="code">{label}</label><input id="code" name="code" type="text" {kind} required autofocus>'
+    def code_input(label: str) -> str:
+        return (f'<label for="code">{label}</label><input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" '
+                f'pattern="[0-9 ]{{{mfa.DIGITS},{mfa.DIGITS + 2}}}" maxlength="{mfa.DIGITS + 2}" required autofocus>')
 
-    def code_page(target: str, message: str = "", recovery: bool = False, status: int = 200) -> HTMLResponse:
-        other = auth.mfa_url(target) if recovery else auth.mfa_url(target, recovery=1)
-        return render("Enter a recovery code" if recovery else "Enter your code", [
+    def code_page(target: str, message: str = "", status: int = 200) -> HTMLResponse:
+        return render("Enter your code", [
             '<form class="code" method="post" action="/mfa/check">'
-            f'<input type="hidden" name="next" value="{esc(target)}">'
-            + ('<input type="hidden" name="recovery" value="1">' if recovery else "")
-            + code_input("Recovery code" if recovery else "6-digit code from your authenticator app", recovery)
+            f'<input type="hidden" name="next" value="{esc(target)}">' + code_input("6-digit code from your authenticator app")
             + '<button class="btn btn-primary" type="submit">Continue</button></form>',
-            f'<p class="again"><a href="{esc(other)}">{"Use the authenticator app" if recovery else "Lost your phone? Use a recovery code"}</a></p>',
+            '<p class="again">Lost your phone? Ask your firm\'s administrator to reset your authenticator.</p>',
             leave_form()], message, status)
 
     def enroll_page(token: str, who: dict, target: str, message: str = "", status: int = 200):
@@ -100,9 +95,9 @@ def routes(settings: "auth.Settings") -> list[Route]:
             return render("Two-step sign-in", ['<a class="btn btn-primary" href="/">Back to RestBooks</a>'],
                           "Your firm asks for two-step sign-in from everyone, so it cannot be turned off here.", 403)
         return render("Turn off two-step sign-in", [
-            '<p>Your sign-ins will no longer ask for a code, and your recovery codes stop working.'
+            '<p>Your sign-ins will no longer ask for a code.'
             + (' To connect a bank you will have to set it up again.' if who["mfa_policy"] == "bank_links" else '') + '</p>',
-            '<form class="code" method="post" action="/mfa/off">' + code_input("6-digit code from your authenticator app, or a recovery code", True)
+            '<form class="code" method="post" action="/mfa/off">' + code_input("6-digit code from your authenticator app")
             + '<button class="btn btn-primary" type="submit">Turn off</button></form>',
             '<p class="again"><a href="/">Keep it on</a></p>'], message, status)
 
@@ -132,10 +127,10 @@ def routes(settings: "auth.Settings") -> list[Route]:
             enrolling = enroll_page(token, who, target, message, status)
         except CommandError as e:
             return unreadable(e)
-        return enrolling or code_page(target, message, bool(request.query_params.get("recovery")), status)
+        return enrolling or code_page(target, message, status)
 
     def check(request: Request, data: dict):
-        target, recovery = auth.safe_next(data.get("next")), bool(data.get("recovery"))
+        target = auth.safe_next(data.get("next"))
         try:
             with db.pooled() as c:
                 outcome, session = mfa.check(c, request.cookies.get(settings.cookie), data.get("code", "")[:40])
@@ -144,9 +139,9 @@ def routes(settings: "auth.Settings") -> list[Route]:
         if outcome == "ok":
             return with_session(go(target), session)
         if outcome == "wrong":
-            return code_page(target, WRONG_RECOVERY if recovery else WRONG, recovery, 400)
+            return code_page(target, WRONG, 400)
         if outcome == "locked":
-            return code_page(target, LOCKED, recovery, 429)
+            return code_page(target, LOCKED, 429)
         if outcome == "ended":
             return ended(ENDED)
         return go(auth.mfa_url(target))         # no session, or nothing set up: the page sorts it out
@@ -155,7 +150,7 @@ def routes(settings: "auth.Settings") -> list[Route]:
         target, token = auth.safe_next(data.get("next")), request.cookies.get(settings.cookie)
         try:
             with db.pooled() as c:
-                outcome, session, codes = mfa.enroll(c, token, data.get("code", "")[:40])
+                outcome, session = mfa.enroll(c, token, data.get("code", "")[:40])
             if outcome == "wrong":
                 who = auth.signed_in_as(token, settings.idle_minutes)
                 return (who and enroll_page(token, who, target, WRONG, 400)) or go(auth.mfa_url(target))
@@ -163,11 +158,7 @@ def routes(settings: "auth.Settings") -> list[Route]:
             return unreadable(e)
         if outcome != "ok":
             return go(auth.mfa_url(target))
-        return with_session(render("Save your recovery codes", [
-            '<p>Two-step sign-in is on. If you lose your phone, each of these codes signs you in once. They are shown only now: '
-            'print them or keep them in a password manager, not on the same phone.</p>',
-            '<ul class="mfa-codes">' + "".join(f"<li><code>{esc(code)}</code></li>" for code in codes) + "</ul>",
-            f'<a class="btn btn-primary" href="{esc(target)}">I saved them, continue</a>']), session)
+        return with_session(go(target), session)
 
     def off(request: Request, data: dict | None = None):
         """The page (data None), or the code handed in."""

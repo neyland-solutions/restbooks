@@ -66,7 +66,7 @@ def test_turning_it_on_stops_the_persons_other_sessions_and_connectors(conn, sit
     assert rpc(machine, tokens["access_token"], "tools/list").status_code == 200
     assert conn.execute("select mfa_at from oauth_grant where actor_id = %s", (a["staff"],)).fetchone() == (None,)
     assert [g["allow_again"] for g in oauth.grants(conn, a["firm"])] == [False]
-    _, secret, _ = enroll(site)
+    _, secret = enroll(site)
     r = other.get("/api/books")
     assert r.status_code == 401 and r.json()["mfa_needed"] is True
     assert rpc(machine, tokens["access_token"], "tools/list").status_code == 401
@@ -93,11 +93,11 @@ def test_a_yes_to_a_connector_given_before_turning_it_on_is_not_exchanged_after(
 
 def test_turning_it_off_takes_a_code(conn, site):
     a = site["a"]
-    http, secret, codes = enroll(site)
+    http, secret = enroll(site)
     page = http.get("/mfa/off")
     assert page.status_code == 200 and "To connect a bank" in page.text
     # Not from another site, not with a wrong code, not with the code used a moment ago.
-    assert http.post("/mfa/off", data={"code": codes[0]}, headers={"origin": "https://evil.made-up.invalid"}).status_code == 403
+    assert http.post("/mfa/off", data={"code": app_code(secret)}, headers={"origin": "https://evil.made-up.invalid"}).status_code == 403
     assert off(http, wrong_for(secret)).status_code == 400 and off(http, app_code(secret)).status_code == 400
     assert http.get("/api/session").json()["two_step"]["on"] is True
     fresh_clock(conn, a)
@@ -105,23 +105,19 @@ def test_turning_it_off_takes_a_code(conn, site):
     assert r.status_code == 200 and "is off" in r.text and http.get("/api/books").status_code == 200
     assert http.get("/api/session").json()["two_step"]["on"] is False
     assert audit_rows(conn, a["firm"], "staff.mfa_turned_off")[0]["after"] == {"enrolled": False, "with": "authenticator"}
-    assert conn.execute("select count(*) from mfa_recovery_code where actor_id = %s", (a["staff"],)).fetchone()[0] == 0
     assert hand_in(site, site["neon"].token(a["user"]), site["new_browser"]()).json() == {"next": "/"}
     # Off is off: nothing to turn off, and on again starts afresh with a new secret.
-    assert http.get("/mfa/off").headers["location"] == "/" and off(http, codes[1]).headers["location"] == "/"
+    assert http.get("/mfa/off").headers["location"] == "/" and off(http, app_code(secret)).headers["location"] == "/"
     assert shown_secret(http.get("/mfa")) != secret
-    # A recovery code will do as well.
-    http, _, codes = enroll(site)
-    assert off(http, codes[0]).status_code == 200
 
 
 def test_a_session_that_owes_its_code_cannot_turn_it_off_and_guesses_count(conn, site):
     a = site["a"]
-    http, secret, codes = enroll(site)
+    http, secret = enroll(site)
     half = site["new_browser"]()
     hand_in(site, site["neon"].token(a["user"]), half)
-    assert half.get("/mfa/off").headers["location"] == "/login" and off(half, codes[0]).headers["location"] == "/login"
-    assert mfa.turn_off(conn, half.cookies.get(COOKIE), codes[0]) == "gone" and mfa.enrolled(conn, a["staff"])
+    assert half.get("/mfa/off").headers["location"] == "/login" and off(half, app_code(secret)).headers["location"] == "/login"
+    assert mfa.turn_off(conn, half.cookies.get(COOKIE), app_code(secret)) == "gone" and mfa.enrolled(conn, a["staff"])
     answers = [off(http, wrong_for(secret)).status_code for _ in range(mfa.SESSION_TRIES)]
     assert answers == [400] * (mfa.SESSION_TRIES - 1) + [429] and http.get("/api/books").status_code == 401
     assert mfa.enrolled(conn, a["staff"])
@@ -149,7 +145,7 @@ def test_connecting_a_bank_needs_a_code_from_anybody(conn, site, plaid):  # noqa
     assert http.get(f"/api/books/{a['book']}/bank/feeds").status_code == 200
     # They set one up on the way and come back to the link.
     assert "Connecting a bank needs this" in http.get(page.headers["location"]).text
-    assert f'href="/bank-link/{link}"' in enter_code(http, a["email"], next=f"/bank-link/{link}").text
+    assert enter_code(http, a["email"], next=f"/bank-link/{link}").headers["location"] == f"/bank-link/{link}"
     page = http.get(f"/bank-link/{link}")
     ok = {**HERE, "x-ledger-token": re.search(r'data-token="([^"]+)"', page.text).group(1)}
     made = http.post(bank_posts(a, link)[2], json={"dry_run": False}, headers=ok)
@@ -159,11 +155,12 @@ def test_connecting_a_bank_needs_a_code_from_anybody(conn, site, plaid):  # noqa
 def test_turning_it_off_shuts_the_bank_links_again(conn, site, plaid):  # noqa: F811
     a = site["a"]
     link = str(feeds.start_link(conn, a["firm"], a["book"], a["staff"])["link_id"])
-    http, _, codes = enroll(site)
+    http, secret = enroll(site)
     second = site["new_browser"]()
     sign_in(site, "a", second)
     assert http.get(f"/bank-link/{link}").status_code == second.get(f"/bank-link/{link}").status_code == 200
-    assert off(http, codes[0]).status_code == 200
+    fresh_clock(conn, a)
+    assert off(http, app_code(secret)).status_code == 200
     for browser in (http, second):
         assert browser.get(f"/bank-link/{link}").status_code == 303
         assert browser.post(bank_posts(a, link)[2], json={"dry_run": False}, headers=write(browser)).status_code == 403
@@ -253,7 +250,7 @@ def test_no_agent_tool_changes_it(conn, site):
 
 def test_without_a_key_the_site_runs_and_banks_stay_shut(conn, site, plaid, monkeypatch):  # noqa: F811
     a, http = site["a"], site["browser"]
-    _, _, codes = enroll(site, "b")
+    _, secret = enroll(site, "b")
     link = str(feeds.start_link(conn, a["firm"], a["book"], a["staff"])["link_id"])
     monkeypatch.delenv("LEDGER_MFA_KEY")
     assert not auth.Settings.from_env({**HOSTED, "LEDGER_MFA_KEY": ""}).dev_mode
@@ -269,4 +266,4 @@ def test_without_a_key_the_site_runs_and_banks_stay_shut(conn, site, plaid, monk
     # Losing the key opens nothing for someone who has it on.
     other = site["new_browser"]()
     assert hand_in(site, site["neon"].token(site["b"]["user"]), other).json() == {"next": "/mfa"}
-    assert send(other, codes[0]).status_code == 503 and other.get("/api/books").status_code == 401 and sessions(conn, site["b"]) == 2
+    assert send(other, app_code(secret)).status_code == 503 and other.get("/api/books").status_code == 401 and sessions(conn, site["b"]) == 2
