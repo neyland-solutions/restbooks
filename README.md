@@ -495,10 +495,16 @@ Plaid addresses handed out before the upgrade keep working until they run out, u
 
 ### Schema changes
 
-The deployed app never migrates. It checks instead: until the database has the newest schema change this
-code needs (`db.SCHEMA_EXPECTED`, kept equal to the newest file in `schema/` by a test), anything that would
-use the database answers 503 "The database is behind this version of the app". So a deploy whose schema
-change did not run serves nothing rather than half working.
+The deployed app never migrates. Before serving a database request it checks that every filename in
+`db.SCHEMA_REQUIRED` appears in `gl.schema_migration`. A later migration can ship before an earlier one.
+Extra rows are allowed. The app caches a successful check until the pool closes.
+
+If any required migration is missing, database requests return HTTP 503. From the matching release checkout,
+point `LEDGER_DATABASE_URL` at the affected database, run `python -m ledger migrate` and retry. The command
+applies only missing files, including earlier ones. A failed readiness check is retried on the next request.
+
+When adding or merging a migration, include its filename in `db.SCHEMA_REQUIRED` in sorted order.
+The hosted bundle excludes `schema/`, so `tests/test_deploy.py` compares the full list with the SQL files.
 
 Until the first deploy settles how they run on their own (a Vercel build step or a GitHub Action, staging
 first): run `python -m ledger migrate` against staging's Neon branch before merging into `staging`, and

@@ -403,7 +403,7 @@ class Hosted:
       decides it, for /api, the consent page of a connector, a bank link and every page added later. Connecting a bank
       can need a code from everyone else as well: mfa.check_bank_link.
     - A read (GET, HEAD) runs on a connection the database has been told is read-only.
-    - Until the database is seen to have every schema change this code needs (db.SCHEMA_EXPECTED), any
+    - Until the database is seen to have every schema change this code needs (db.SCHEMA_REQUIRED), any
       request that would use it gets 503 (db.checkout; app.py answers the same for the open paths): a deploy
       whose schema changes did not run serves nothing rather than half working.
     """

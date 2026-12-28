@@ -253,12 +253,14 @@ def test_refuses_a_target_firm_that_is_not_there(conn, source, target):
 
 def test_refuses_a_target_behind(conn, source, target):
     target["conn"].execute("delete from schema_migration where name = %s", (db.SCHEMA_EXPECTED,))
-    refused(conn, target["conn"], "target database is not at")
+    refused(conn, target["conn"], f"target database.*{db.SCHEMA_EXPECTED}")
 
 
-def test_refuses_a_source_behind(conn, source, target, monkeypatch):
-    monkeypatch.setattr(db, "SCHEMA_EXPECTED", "999_not_yet.sql")
-    refused(conn, target["conn"], "local database is not at")
+def test_refuses_a_source_missing_an_earlier_migration(conn, target):
+    _, src = _new_database(conn)
+    with src:
+        src.execute("delete from schema_migration where name = '013_roles.sql'")
+        refused(src, target["conn"], "local database.*013_roles.sql")
 
 
 def test_refuses_columns_that_differ(conn, source, target):

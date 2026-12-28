@@ -4,6 +4,7 @@ host; made-up values only."""
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -11,7 +12,9 @@ import tomllib
 import pytest
 from starlette.testclient import TestClient
 
-from ledger import db
+from ledger import commands, db, reports, signin
+from test_copy_book import _new_database
+from test_core import je
 from ledger.web import auth
 from ledger.web.app import HEADERS, create_app
 from test_signin import AUTH_URL, CRON, SITE, settings
@@ -218,10 +221,10 @@ def test_every_hosted_response_carries_the_security_headers(conn):
     db.close_pool()
 
 
-def test_the_expected_schema_is_the_newest_schema_file():
-    """schema/ is not uploaded, so the app knows the change it needs by name. Adding a schema file without
-    moving db.SCHEMA_EXPECTED on fails here."""
-    assert db.SCHEMA_EXPECTED == sorted(p.name for p in (ROOT / "schema").glob("*.sql"))[-1]
+def test_required_migrations_match_every_schema_file():
+    """The hosted bundle omits schema/. Catch missing names even when a branch adds an earlier number."""
+    assert db.SCHEMA_REQUIRED == tuple(sorted(p.name for p in (ROOT / "schema").glob("*.sql")))
+    assert db.SCHEMA_EXPECTED == db.SCHEMA_REQUIRED[-1]
 
 
 def test_no_two_schema_files_share_a_number():
@@ -231,12 +234,48 @@ def test_no_two_schema_files_share_a_number():
     assert len(numbers) == len(set(numbers)), sorted(n for n in numbers if numbers.count(n) > 1)
 
 
-def test_a_hosted_app_on_a_database_that_is_behind_serves_nothing(conn, monkeypatch):
-    """Whatever would use the database gets 503 until it has the schema change this code needs. What never
-    asks the database (the sign-in page, a request with no session) is answered as usual."""
+@pytest.fixture
+def deployment(conn, monkeypatch):
+    """Use a separate, initially empty database for the lifetime of one hosted pool."""
+    url, database = _new_database(conn, migrated=False)
     db.close_pool()
-    newest = db.SCHEMA_EXPECTED
-    monkeypatch.setattr(db, "SCHEMA_EXPECTED", "999_not_yet_run.sql")
+    with database:
+        monkeypatch.setenv("LEDGER_DATABASE_URL", url)
+        try:
+            yield database
+        finally:
+            db.close_pool()
+
+
+def test_migration_gap_blocks_requests_until_repaired(deployment, monkeypatch, tmp_path):
+    """An older release shipped download links before roles. Later migrations cannot stand in for roles."""
+    c = deployment
+    assert not db.schema_current(c)
+    with pytest.raises(db.SchemaBehind, match="python -m ledger migrate"):
+        with db.pooled():
+            pytest.fail("Accepted an empty database")
+
+    schema = tmp_path / "schema"
+    schema.mkdir()
+    for path in (ROOT / "schema").glob("*.sql"):
+        if path.name != "013_roles.sql":
+            shutil.copy(path, schema)
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "ROOT", tmp_path)
+        applied = db.migrate(c)
+    assert "014_download_link.sql" in applied and db.SCHEMA_EXPECTED in applied
+    assert not db.schema_current(c)
+
+    firm = commands.create_firm(c, "Upgrade example")
+    staff = commands.add_actor(c, firm, "staff", "Local")
+    commands.add_actor(c, firm, "staff", "Owner", "owner@example.invalid")
+    book = commands.create_book(c, firm, staff, "Example")
+    books = firm, book, staff
+    commands.add_account(c, *books, "Cash", "Bank")
+    commands.add_account(c, *books, "Revenue", "Income")
+    je(c, books, "2026-01-15", ("Cash", 100), ("Revenue", -100))
+    before = reports.trial_balance(c, firm, book, "2026-01-31")
+
     http = TestClient(create_app(settings=settings(cron_secret=CRON, mcp_http=True)), base_url=SITE, follow_redirects=False)
     def signed(app):    # a browser with a session cookie: looking it up is the first use of the database
         b = TestClient(app, base_url=SITE, follow_redirects=False)
@@ -249,10 +288,25 @@ def test_a_hosted_app_on_a_database_that_is_behind_serves_nothing(conn, monkeypa
     for r in behind:
         assert r.status_code == 503 and r.json() == {"error": db.SCHEMA_BEHIND}, str(r.url)
     assert http.get("/login").status_code == 200 and http.get("/api/books").status_code == 401
-    monkeypatch.setattr(db, "SCHEMA_EXPECTED", newest)
+    assert db.migrate(c) == ["013_roles.sql"]
+    assert db.schema_current(c) and db.migrate(c) == []
+    with db.pooled() as ready:
+        assert {a["name"]: a["role"] for a in signin.staff_list(ready, firm)} == {"Owner": "admin", "Local": "staff"}
+        assert reports.trial_balance(ready, firm, book, "2026-01-31") == before
     assert http.get("/internal/upkeep", headers=upkeep).status_code == 200      # once current, as usual
     assert http.post("/mcp", json={}, headers=agent).status_code == 401
-    db.close_pool()
+
+
+def test_schema_readiness_matches_names_and_allows_additional_migrations(deployment):
+    c = deployment
+    db.migrate(c)
+    assert db.schema_current(c)
+    c.execute("insert into schema_migration (name) values ('999_future.sql')")
+    assert db.schema_current(c)
+    for name in db.SCHEMA_REQUIRED:
+        with c.transaction(force_rollback=True):
+            c.execute("delete from schema_migration where name = %s", (name,))
+            assert not db.schema_current(c), name
 
 
 def test_a_database_setting_that_is_not_an_address_stops_the_start_without_showing_it():

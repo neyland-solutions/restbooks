@@ -34,7 +34,7 @@ A firm's own notes (where its copy stands, its hosting, its people) do not belon
 - Branches: `master` is production and a merge into it deploys. `staging` is the staging site. Work
   happens on feature branches merged into `staging`. See README "Branches and deploys".
 - Tests: `.venv/Scripts/python.exe -m pytest -q`. They must pass before anything ships.
-- Schema changes: add the next numbered file in `schema/`, move `db.SCHEMA_EXPECTED` to it, then
+- Schema changes: add the next numbered file in `schema/`, list it in `db.SCHEMA_REQUIRED`, then
   `python -m ledger migrate`. Only add (tables, columns with defaults): the live code must keep working.
 - Separate from any practice management system: a book links to a client there by `pm_client_id`,
   never by a foreign key.

@@ -22,7 +22,7 @@ What is not copied: the firm itself, staff emails and sign-in links, sessions, a
 account types (the same in every database at this schema), and anything outside the database (PDFs, statements).
 pm_client_id is copied as it is: check it names the client in the hosted practice management.
 
-Refused: either database not at db.SCHEMA_EXPECTED, a book table whose columns differ between the two, a table
+Refused: either database missing a required migration, a book table whose columns differ between the two, a table
 this module does not know (see BOOK_TABLES and OTHER_TABLES), the book's name already used in the target firm, or
 any of the book's ids already in the target.
 
@@ -242,10 +242,11 @@ def copy_book(src, tgt, book_name: str, *, firm: str | None = None, source_firm:
     """Copy the book from src to tgt (both connections, autocommit, search_path on the ledger schema). Prints the
     proof with out. Returns {"written", "counts", "months", "actors_matched", "actors_added"}. Raises CommandError
     on a refusal or a difference; then nothing is written."""
-    if not db.schema_current(src):
-        raise CommandError(f"The local database is not at {db.SCHEMA_EXPECTED}. Run python -m ledger migrate first. Nothing was copied.")
-    if not db.schema_current(tgt):
-        raise CommandError(f"The target database is not at {db.SCHEMA_EXPECTED}. Migrate it first. Nothing was copied.")
+    for label, database in (("local", src), ("target", tgt)):
+        missing = db.missing_migrations(database)
+        if missing:
+            raise CommandError(f"The {label} database is missing {', '.join(missing)}. "
+                               f"Run python -m ledger migrate on the {label} database first. Nothing was copied.")
     p = plan(src)
     pt = plan(tgt)
     differ = sorted(t for t in BOOK_TABLES if p["cols"][t] != pt["cols"][t])

@@ -27,18 +27,43 @@ import psycopg.conninfo
 
 SCHEMA = "gl"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCHEMA_EXPECTED = "020_mfa_optional.sql"   # the newest file in schema/ (tests/test_deploy.py keeps the two in step)
+# The hosted bundle omits schema/. Keep this list in filename order (checked in tests/test_deploy.py).
+# Branches can ship out of order, so a later migration never implies that an earlier one ran.
+SCHEMA_REQUIRED = (
+    "001_core.sql",
+    "002_bank.sql",
+    "003_bank_group_match.sql",
+    "004_reconciliation.sql",
+    "005_signin.sql",
+    "006_bank_rule_edit.sql",
+    "007_bank_match_many.sql",
+    "008_signin_open.sql",
+    "009_providers.sql",
+    "010_firm_logo.sql",
+    "011_oauth.sql",
+    "012_firm_logo_2mb.sql",
+    "013_roles.sql",
+    "014_download_link.sql",
+    "015_bank_feed.sql",
+    "016_bank_feed_not_shared.sql",
+    "017_bank_feed_access_ends.sql",
+    "018_mfa.sql",
+    "019_period_locks.sql",
+    "020_mfa_optional.sql",
+)
+SCHEMA_EXPECTED = SCHEMA_REQUIRED[-1]  # version label for the copy-book audit record
 POOL_TIMEOUT = 30        # seconds a request waits for a free connection before it fails
 CHECK_IDLE_SECONDS = 30  # a pooled connection unused for longer than this is pinged before it is handed out
 CONNECT_TIMEOUT = 15     # seconds one attempt to connect may take; the pool tries again until POOL_TIMEOUT is up
 _server = None
 _pool = None
 _pool_lock = threading.Lock()
-_schema_ok = False       # the pooled database has been seen to have SCHEMA_EXPECTED (see checkout)
+_schema_ok = False       # the pooled database has all required migrations (see checkout)
 _activity = 0            # how many times a request took a connection; see activity()
 
 
-SCHEMA_BEHIND = "The database is behind this version of the app. Nothing was done. Run the schema changes, then try again."
+SCHEMA_BEHIND = ("The database is behind this version of the app. Nothing was done. "
+                 "Ask the operator to run python -m ledger migrate on this database, then try again.")
 
 
 class SchemaBehind(RuntimeError):
@@ -251,12 +276,17 @@ def pooled():
         checkin(conn)
 
 
+def missing_migrations(conn) -> list[str]:
+    """Required files absent from this database. Extra migrations are fine during a rolling upgrade."""
+    if conn.execute(f"select to_regclass('{SCHEMA}.schema_migration')").fetchone()[0] is None:
+        return list(SCHEMA_REQUIRED)
+    applied = {row[0] for row in conn.execute(f"select name from {SCHEMA}.schema_migration")}
+    return [name for name in SCHEMA_REQUIRED if name not in applied]
+
+
 def schema_current(conn) -> bool:
-    """The database has every schema change this version of the code needs. The hosted app answers nothing
-    until it does (schema/ is not uploaded, hence SCHEMA_EXPECTED)."""
-    if conn.execute("select to_regclass('schema_migration')").fetchone()[0] is None:
-        return False
-    return conn.execute("select 1 from schema_migration where name = %s", (SCHEMA_EXPECTED,)).fetchone() is not None
+    """Every migration required by this release has been applied."""
+    return not missing_migrations(conn)
 
 
 def migrate(conn, reset: bool = False) -> list[str]:
