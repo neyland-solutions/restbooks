@@ -74,8 +74,11 @@ def money(c: int) -> str:
     return f"-${-c / 100:,.2f}" if c < 0 else f"${c / 100:,.2f}"
 
 
-def book(conn, firm_id, book_id, lock=False) -> dict:
-    row = audit.one(conn, f"select * from book where id = %s and firm_id = %s{' for update' if lock else ''}",
+def book(conn, firm_id, book_id, lock=False, *, protect_period=False) -> dict:
+    # Writers share the book row through commit. A close or reopen takes it exclusively,
+    # so a writer that waited for a close checks the new cutoff before changing anything.
+    suffix = " for update" if lock else " for share" if protect_period else ""
+    row = audit.one(conn, f"select * from book where id = %s and firm_id = %s{suffix}",
                     (_uuid(book_id), firm_id)) if _uuid(book_id) else None
     if row is None:
         raise CommandError("That book does not exist.")
@@ -485,7 +488,7 @@ def post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, *, kind="journ
                contact=None, source=None, dry_run=False, via=None, _replaces=None) -> dict:
     """Post one balanced entry. dry_run checks everything and returns what would post, writing nothing.
     A line with no class takes its account's default class."""
-    b = book(conn, firm_id, book_id)
+    b = book(conn, firm_id, book_id, protect_period=not dry_run)
     d = _date(txn_date)
     if kind not in KINDS:
         raise CommandError(f"The kind is one of: {', '.join(KINDS)}.")
@@ -521,7 +524,7 @@ def post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, *, kind="journ
 @_tx
 def void_entry(conn, firm_id, book_id, actor_id, entry_id, reason: str, *, via=None) -> None:
     """Void an entry in an open period. It stays in the register, marked void, and stops posting."""
-    b = book(conn, firm_id, book_id)
+    b = book(conn, firm_id, book_id, protect_period=True)
     if not reason or not reason.strip():
         raise CommandError("Voiding needs a reason.")
     e = audit.one(conn, "select * from entry where id = %s and book_id = %s for update", (_uuid(entry_id), b["id"])) if _uuid(entry_id) else None
@@ -598,7 +601,7 @@ def reclassify_lines(conn, firm_id, book_id, actor_id, class_, *, account=None, 
     by line_ids. current says which of them change: "none" (lines with no class, the default), "any", or a class
     name. class_ None clears the class. Void entries and lines dated in a closed period are left out and counted.
     Returns the lines changed per account, with their total."""
-    b = book(conn, firm_id, book_id)
+    b = book(conn, firm_id, book_id, protect_period=True)
     if account is None and not line_ids:
         raise CommandError("Say which lines: an account (and dates), or line ids.")
     new_class = _resolve_named(conn, b["id"], "class", class_ or None, "class")
