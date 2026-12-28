@@ -1,7 +1,7 @@
 """Bank feeds (Plaid) on the Banking page: connect a bank, link its accounts to ledger accounts, sync, remove.
 
 Every call here goes to ledger/feeds.py as the feed tools in ledger/server.py do. Writes have a dry run (the
-default); for the three that reach Plaid itself (a new link, finishing links, removing a connection) the dry run
+default); for the ones that reach Plaid itself (a link, finishing links, removing a connection) the dry run
 asks Plaid for nothing, so nothing outside the database changes either.
 
     GET  /bank/feeds                          feeds.list_feeds
@@ -10,6 +10,7 @@ asks Plaid for nothing, so nothing outside the database changes either.
     POST /bank/feeds/accounts/{fa}/link       account, start_date (feeds.link_account)
     POST /bank/feeds/accounts/{fa}/unlink     (feeds.unlink_account)
     POST /bank/feeds/sync                     feed? (feeds.sync)
+    POST /bank/feeds/{feed}/reconnect         a hosted link to log the bank in again (feeds.start_reconnect)
     POST /bank/feeds/{feed}/remove            (feeds.remove_feed)
 """
 from ..core import get, post
@@ -53,6 +54,11 @@ def unlink_account(c):
 @post(routes, "/api/books/{book}/bank/feeds/sync")
 def sync(c):
     return c.write(feeds.sync, c.text("feed"))
+
+
+@post(routes, "/api/books/{book}/bank/feeds/{feed}/reconnect")
+def reconnect(c):
+    return _direct(c, feeds.start_reconnect, c.path["feed"])
 
 
 @post(routes, "/api/books/{book}/bank/feeds/{feed}/remove")

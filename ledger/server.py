@@ -55,7 +55,8 @@ mcp = MCPServer("restbooks", instructions=(
     "sends it back to the inbox instead). Give every suggestion you make a reason. "
     "Bank feeds (Plaid): start_bank_link makes a link a person opens to log in to their bank; check_bank_links saves the "
     "connection; link_bank_feed_account sends each bank account to a ledger account from a start date; sync_bank_feeds "
-    "pulls new activity into the inbox (also daily); list_bank_feeds shows status; remove_bank_feed ends one. "
+    "pulls new activity into the inbox (also daily); list_bank_feeds shows status; reconnect_bank_feed makes a link to log "
+    "a bank that needs_attention in again; remove_bank_feed ends one. "
     "Bank rules (list_bank_rules, add_bank_rule, update_bank_rule, move_bank_rule, set_bank_rule_active, delete_bank_rule) only "
     "suggest a category for lines that match; they never post. "
     "Reconciliation: start_reconciliation (statement date and ending balance) clears what the bank feed proves; "
@@ -686,7 +687,8 @@ def import_bank_rows(book: str, account: str, rows: list[dict], source: str, sig
 def list_bank_feeds(book: str) -> dict:
     """The book's bank feed connections (Plaid): each bank, its status (active, needs_attention when the client must
     log in again), when it last synced, and its accounts with the ledger account each feeds and from what date; also
-    links made but not finished. set_up is false when the server has no Plaid keys."""
+    links made but not finished (reconnects names the bank a link logs in again). not_shared_since on an account: the
+    person left it out when reconnecting, so nothing arrives for it. set_up is false when the server has no Plaid keys."""
     return feeds.list_feeds(_conn(), _who()[0], _book(book))
 
 
@@ -705,8 +707,22 @@ def start_bank_link(book: str, dry_run: bool = True) -> dict:
 
 @mcp.tool()
 @refusing
+def reconnect_bank_feed(book: str, feed_id: str, dry_run: bool = True) -> dict:
+    """Make a Plaid hosted link that logs an existing bank connection in again, for one that needs_attention (feed_id from
+    list_bank_feeds). A person opens it (staff, or the client it is sent to); it stays open for seven days. The
+    accounts keep feeding the same ledger accounts. A hosted server sees by itself that it is done; elsewhere
+    check_bank_links. Then sync_bank_feeds brings in what was missed."""
+    firm_id, actor = _who()
+    if dry_run:
+        return feeds.start_reconnect(_conn(), firm_id, _book(book), actor, feed_id, dry_run=True, via=_via())
+    return _write(feeds.start_reconnect, False, _book(book), feed_id)
+
+
+@mcp.tool()
+@refusing
 def check_bank_links(book: str, dry_run: bool = True) -> dict:
-    """Finish the book's links that a person has completed at Plaid: saves each bank connection and lists its accounts.
+    """Finish the book's links that a person has completed at Plaid: saves each bank connection and lists its accounts;
+    a reconnected bank is active again, and no_longer_shared names linked accounts the person did not share this time.
     A dry run only says what is waiting (Plaid's one-time token is spent by the real run)."""
     firm_id, actor = _who()
     return feeds.check_links(_conn(), firm_id, _book(book), actor, dry_run=dry_run, via=_via())

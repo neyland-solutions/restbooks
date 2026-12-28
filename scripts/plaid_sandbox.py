@@ -193,20 +193,41 @@ def run_api(conn, who, state):
     state.clear()
 
 
-def run_link(conn, who, state, minutes):
-    p = feeds.Plaid.from_env()
-    feeds._provider = lambda: p
-    print(f"Open this, choose {BANK} (not the OAuth one), sign in as user_good / pass_good:\n\n{feeds.start_link(conn, *who)['url']}\n", flush=True)
+def wait_for(conn, who, minutes):
+    """What check_links finishes, once the person is done at Plaid; [] when they were not in time."""
     end, done = time.monotonic() + minutes * 60, []
     while not done and time.monotonic() < end:
         time.sleep(5)
         done = feeds.check_links(conn, *who)["linked"]
+    return done
+
+
+def run_link(conn, who, state, minutes):
+    p = feeds.Plaid.from_env()
+    feeds._provider = lambda: p
+    print(f"Open this, choose {BANK} (not the OAuth one), sign in as user_good / pass_good:\n\n{feeds.start_link(conn, *who)['url']}\n", flush=True)
+    done = wait_for(conn, who, minutes)
     if not check("the finished link is found and becomes a bank connection", bool(done)):
         return
     feed_id = done[0]["feed_id"]
     state.update(p=p, feed_id=feed_id, token=token_of(conn, feed_id))
     check("the bank's name came with it", BANK in done[0]["institution"], done[0]["institution"])
     token, _ = first_sync(conn, who, p, feed_id)
+
+    before = in_book(conn, who[1])
+    fed = conn.execute("select external_id, account_id from bank_feed_account order by external_id").fetchall()
+    p.call("/sandbox/item/reset_login", {"access_token": token})
+    check("a bank that wants a new login is marked needs_attention", sync(conn, who)[0]["status"] == "needs_attention")
+    print(f"\nNow reconnect it: open this and sign in the same way, sharing every account:\n\n{feeds.start_reconnect(conn, *who, feed_id)['url']}\n", flush=True)
+    done = wait_for(conn, who, minutes)
+    if check("the finished reconnect is found", bool(done) and done[0].get("reconnected") and done[0]["feed_id"] == feed_id):
+        check("every linked account is still shared", done[0]["no_longer_shared"] == [], str(done[0]["no_longer_shared"]))
+    out, _ = sync(conn, who)
+    check("the reconnected bank syncs again", out["status"] == "active", out.get("error", ""))
+    check("the accounts still feed what they fed", fed == conn.execute(
+        "select external_id, account_id from bank_feed_account order by external_id").fetchall())
+    now = in_book(conn, who[1])
+    check("nothing is lost, and the book still agrees with Plaid", before.items() <= now.items() and now == at_plaid(p, token, [r[0] for r in fed if r[1]]))
     remove(conn, who, p, feed_id, token)
     state.clear()
 

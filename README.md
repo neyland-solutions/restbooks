@@ -123,8 +123,12 @@ secrets: it encrypts the stored bank connections, and losing it means every bank
 4. **Sync** (`sync_bank_feeds`, or the daily upkeep call) pulls settled transactions; pending ones arrive once they
    post. A line the bank withdraws is excluded while still open; one the bank changes or withdraws after it was
    decided is listed under `look_at` for a person. A bank that needs the client to log in again shows
-   **Needs attention**: remove it and send a new link.
-5. **Remove** (`remove_bank_feed`) ends the connection at Plaid, which also stops Plaid's billing for it.
+   **Needs attention**.
+5. **Reconnect** (`reconnect_bank_feed`) makes a link, open for seven days, to log that bank in again; many banks ask
+   for this about once a year. The accounts keep feeding the same ledger accounts, and nothing comes in twice. The
+   person ticks again which accounts to share: one they leave out is marked as not shared. A finished reconnect is
+   seen the same way as a new link, and the daily pass also tries every bank that needs attention.
+6. **Remove** (`remove_bank_feed`) ends the connection at Plaid, which also stops Plaid's billing for it.
 
 In Plaid's dashboard, set **Customize > Link > Account Select** to **Multi select** so the person chooses which
 accounts to share. With **Require all** they must share every account at that bank.

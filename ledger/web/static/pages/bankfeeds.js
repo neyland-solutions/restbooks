@@ -5,7 +5,8 @@
 // Connect a bank makes a Plaid hosted link (start_bank_link). Staff open it in a new tab, or copy it to send to the
 // client; the bank login happens on Plaid's page, never here. "Check for finished links" saves the connection
 // (check_bank_links). Then each bank account is linked to its ledger account from a start date
-// (link_bank_feed_account), and Sync now pulls new lines in (sync_bank_feeds; the host also runs it daily).
+// (link_bank_feed_account). A bank that wants a new login is logged in again with Reconnect (reconnect_bank_feed),
+// a link of the same kind that keeps the accounts and what they feed. Sync now pulls new lines in (sync_bank_feeds; the host also runs it daily).
 
 import { api } from '/static/api.js';
 import { h, add, fill, button, badge, card, field, dateInput, accountPicker, money, fmtDate, fmtDateTime, href, load, toast,
@@ -25,7 +26,7 @@ function copy(text) {
 function linkRow(l) {
   const a = h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open link');
   return h('div', { class: 'bf-link' },
-    h('span', null, `Made ${fmtDateTime(l.created_at)}, open until ${fmtDateTime(l.expires_at)}`),
+    h('span', null, h('strong', null, l.feed_id ? `Reconnect ${l.reconnects || 'the bank'}` : 'Connect a bank'), `. Made ${fmtDateTime(l.created_at)}, open until ${fmtDateTime(l.expires_at)}`),
     h('span', { class: 'grow' }),
     a, button('Copy link', { small: true, onClick: () => copy(l.url) }));
 }
@@ -44,7 +45,8 @@ function syncSummary(feedsOut) {
 
 function accountRow(fa, accounts, redraw) {
   const name = h('div', null, h('strong', null, fa.name || 'Account'), fa.mask ? ` ...${fa.mask}` : '',
-    h('div', { class: 'muted' }, [fa.subtype || fa.type, fa.balance_cents != null ? `bank balance ${money(fa.balance_cents)}` : null].filter(Boolean).join(', ')));
+    h('div', { class: 'muted' }, [fa.subtype || fa.type, fa.balance_cents != null ? `bank balance ${money(fa.balance_cents)}` : null].filter(Boolean).join(', ')),
+    fa.not_shared_since ? h('div', { class: 'bf-warn' }, `Not shared when the bank was reconnected (${fmtDate(fa.not_shared_since.slice(0, 10))}), so nothing arrives for it. Use Reconnect and tick this account.`) : null);
   if (fa.account_id) {
     return h('div', { class: 'bf-acct' }, name, h('span', { class: 'grow' }),
       h('div', null, `Feeds ${fa.account}`, h('div', { class: 'muted' }, fa.start_date ? `from ${fmtDate(fa.start_date)}` : 'all history')),
@@ -69,12 +71,15 @@ function accountRow(fa, accounts, redraw) {
     } }));
 }
 
-function feedCard(f, accounts, redraw) {
+function feedCard(f, accounts, redraw, reconnectBank) {
   const [label, kind] = STATUS[f.status] || [f.status, 'neutral'];
   const sync = button('Sync now', { onClick: async () => {
     try { toast(syncSummary((await save('/bank/feeds/sync', { feed: f.id })).result.feeds), { ms: 8000 }); redraw(); }
     catch (e) { toast(e.message, { kind: 'error' }); }
   } });
+  const attention = f.status === 'needs_attention';
+  const again = button('Reconnect', { kind: attention ? 'primary' : 'default', onClick: () => reconnectBank(f),
+    title: 'Make a link to log in to this bank again. The accounts keep feeding the same ledger accounts.' });
   const remove = button('Remove', { onClick: async () => {
     if (!await confirmDialog({ title: `Remove ${f.institution || 'this bank'}?`, danger: true, confirmLabel: 'Remove',
       message: 'The connection ends at Plaid and its accounts stop feeding. Lines already in Bank transactions stay. To connect it again, start a new link.' })) return;
@@ -83,10 +88,10 @@ function feedCard(f, accounts, redraw) {
   return card(f.institution || 'Bank', [
     h('div', { class: 'bf-status' }, badge(label, kind),
       h('span', { class: 'muted' }, f.last_sync_at ? ` Last synced ${fmtDateTime(f.last_sync_at)}` : ' Not synced yet')),
-    f.status === 'needs_attention' ? h('p', { class: 'bf-warn' }, (f.last_error || 'The bank needs the client to log in again.')
-      + ' Remove this connection and send the client a new link.') : null,
+    attention ? h('p', { class: 'bf-warn' }, (f.last_error || 'The bank needs the client to log in again.')
+      + ' Use Reconnect, then open the link or send it to the client.') : null,
     ...f.accounts.map((fa) => accountRow(fa, accounts, redraw)),
-  ], { actions: [sync, remove] });
+  ], { actions: attention ? [again, sync, remove] : [sync, again, remove] });
 }
 
 export async function render(el, ctx) {
@@ -113,12 +118,12 @@ export async function render(el, ctx) {
       add(holder, emptyState('No banks connected',
         'Connect a bank to bring its activity into Bank transactions every day. You open the link yourself, or send it to the client.'));
     }
-    for (const f of data.feeds) add(holder, feedCard(f, accounts, draw));
+    for (const f of data.feeds) add(holder, feedCard(f, accounts, draw, (feed) => openLink(`/bank/feeds/${feed.id}/reconnect`)));
   });
 
-  async function connect() {
+  async function openLink(path) {
     try {
-      const r = (await save('/bank/feeds/link')).result;
+      const r = (await save(path)).result;
       window.open(r.url, '_blank', 'noopener');
       toast('Plaid opened in a new tab. Or copy the link below to send to the client.', { ms: 8000 });
       draw();
@@ -128,7 +133,11 @@ export async function render(el, ctx) {
   async function check() {
     try {
       const r = (await save('/bank/feeds/check')).result;
-      toast(r.linked.length ? `${plural(r.linked.length, 'bank')} connected. Link each account to its ledger account.` : (r.note || r.next || 'Nobody has finished a link yet.'));
+      const fresh = r.linked.filter((l) => !l.reconnected), back = r.linked.filter((l) => l.reconnected);
+      const said = [fresh.length ? `${plural(fresh.length, 'bank')} connected. Link each account to its ledger account.` : null,
+        ...back.map((l) => `${l.institution || 'The bank'} is reconnected. Sync to bring in what was missed.`
+          + (l.no_longer_shared.length ? ` Not shared this time: ${l.no_longer_shared.join(', ')}.` : ''))].filter(Boolean);
+      toast(said.join(' ') || r.note || r.next || 'Nobody has finished a link yet.', { ms: 8000 });
       draw();
     } catch (e) { toast(e.message, { kind: 'error' }); }
   }
@@ -137,7 +146,7 @@ export async function render(el, ctx) {
     h('nav', { class: 'bt-crumb no-print', 'aria-label': 'Breadcrumb' }, h('a', { href: href('overview') }, 'Accounting'), h('span', null, '/'),
       h('a', { href: href('banking') }, 'Bank transactions'), h('span', null, '/'), 'Bank connections'),
     h('div', { class: 'page-header' }, h('div', { class: 'page-header-text' }, h('h1', null, 'Bank connections')),
-      h('div', { class: 'page-actions' }, button('Check for finished links', { onClick: check }), button('Connect a bank', { kind: 'primary', onClick: connect }))),
+      h('div', { class: 'page-actions' }, button('Check for finished links', { onClick: check }), button('Connect a bank', { kind: 'primary', onClick: () => openLink('/bank/feeds/link') }))),
     holder);
   await draw();
 }
