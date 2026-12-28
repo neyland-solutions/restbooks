@@ -98,6 +98,21 @@ LEDGER_FIRM="<firm>" LEDGER_AGENT="<agent>" .venv\Scripts\python.exe -m ledger.s
    is voided, the corrected one posted linked to it, and the line points at the new entry. What is not given stays as
    it was. Refused in a closed period, when the entry is cleared in a reconciliation, or another bank line is matched to it.
 
+## Repeating a book import
+
+Both `import` and `import-qbd` match transactions by source ID within the book. They follow local
+corrections back to the imported entry, including opening balances. New IDs can still be added.
+
+- An active correction stays in place. Importing the original again leaves the local amount and memo alone.
+- A void without an active replacement stays void and is counted under `kept void`.
+- If one incoming ID already has multiple active versions, the import stops and rolls back its book
+  changes. Review those entries and their correction history before retrying. No automatic repair is made.
+
+A matching trial balance alone cannot detect offsetting duplicates. Check the entry counts too.
+The generic `import` command saves the load before comparing balances. A mismatch returns exit 1
+and leaves those changes in place. Desktop `import-qbd --write` rolls back on a mismatch unless
+`--allow-differences` is supplied. Neither command merges edits from the source into a known transaction.
+
 ## QuickBooks Online import
 
 ```
@@ -188,7 +203,7 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
   Retained Earnings account per book, made with the book.
 - **Entry** = one transaction with a kind (journal, expense, check, deposit, transfer, card_payment,
   payroll, opening, import), memo, doc number, contact and a `source` (e.g. `qbo:Purchase:123`).
-  A source can post once while it is live, so re-running an import never doubles anything.
+  The importer checks the original source and its correction history before adding another entry.
 - **Line** = account, signed cents, description, contact, class.
 
 ## Guarantees the database itself enforces
