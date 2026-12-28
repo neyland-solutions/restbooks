@@ -53,9 +53,9 @@ mcp = MCPServer("restbooks", instructions=(
     "decide them; post_suggested_bank_lines posts everything above a confidence; recategorize_bank_line changes the "
     "category, payee, class or memo of a line already posted, in place, keeping whatever it is not given (undo_bank_line "
     "sends it back to the inbox instead). Give every suggestion you make a reason. "
-    "Bank feeds (Plaid): start_bank_link makes a link a person opens to log in to their bank; check_bank_links saves the "
+    "Bank feeds (Plaid): start_bank_link makes a link a staff member opens, signed in to RestBooks, to log in to the bank (never one to send to a client); check_bank_links saves the "
     "connection; link_bank_feed_account sends each bank account to a ledger account from a start date; sync_bank_feeds "
-    "pulls new activity into the inbox (also daily); list_bank_feeds shows status; reconnect_bank_feed makes a link to log "
+    "pulls new activity into the inbox (also daily); list_bank_feeds shows status; reconnect_bank_feed makes the same kind of link to log "
     "a bank that needs_attention, or is due to (reconnect_soon), in again; remove_bank_feed ends one. "
     "Bank rules (list_bank_rules, add_bank_rule, update_bank_rule, move_bank_rule, set_bank_rule_active, delete_bank_rule) only "
     "suggest a category for lines that match; they never post. "
@@ -530,7 +530,7 @@ def update_account(book: str, account: str, name: str = "", number: str = "", ta
 @refusing
 def staff_members() -> list[dict]:
     """Who may sign in to the hosted app for this firm: name, sign-in email, role (admin or staff), active, linked
-    (has signed in), open sessions. Admins only."""
+    (has signed in), mfa (has an authenticator set up), open sessions. Admins only."""
     from . import signin
     _need_admin()
     return signin.staff_list(_conn(), _who()[0])
@@ -544,6 +544,7 @@ def set_staff_signin(name: str, email: str = "", active: bool | None = None, res
     an existing name with an email changes the address they sign in with (their sessions end). active=False turns
     them off (sessions end, no sign-in), True back on. reset_link forgets the account linked at their first sign-in.
     role "admin" or "staff" sets their role (only admins see and change users; the firm always keeps one active admin).
+    A lost authenticator cannot be reset here: an admin does that on Manage users, or the command line.
     Firm-wide, not per book. Admins only. Recorded in the audit log under this agent. Check staff_members first."""
     _need_admin()
     conn = _conn()
@@ -691,33 +692,59 @@ def list_bank_feeds(book: str) -> dict:
     links made but not finished (reconnects names the bank a link logs in again). not_shared_since on an account: the
     person left it out when reconnecting, so nothing arrives for it. access_ends_at is when the bank's permission runs out
     (null: no end set); reconnect_soon is true in its last week: reconnect_bank_feed before then keeps it from stopping. set_up is false when the server has no Plaid keys."""
-    return feeds.list_feeds(_conn(), _who()[0], _book(book))
+    out = feeds.list_feeds(_conn(), _who()[0], _book(book))
+    for ln in out["open_links"]:
+        ln["open_at"] = _bank_link_address(ln["id"])
+    return out
+
+
+def _bank_link_address(link_id) -> str | None:
+    """Where a staff member opens a bank link on the hosted site; None when this process does not know that site."""
+    base = ((_caller.get() or {}).get("base_url") or os.environ.get("LEDGER_BASE_URL") or "").rstrip("/")
+    return f"{base}/bank-link/{link_id}" if base else None
+
+
+def _bank_link(book_id, made: dict) -> dict:
+    """What a tool hands back for a new bank link. Never Plaid's address when the books are hosted: that would let
+    whoever holds it reach the bank page without signing in. On the owner's own machine, where there is no sign-in
+    at all, the Plaid page is opened for them here."""
+    out = made["result"]
+    out["open_at"] = _bank_link_address(out["link_id"])
+    if out["open_at"] is None and _caller.get() is None and not db.hosted():
+        out |= _write(feeds.open_link, False, book_id, out["link_id"])["result"]
+    elif out["open_at"] is None:
+        out["next"] = "It is listed on Bank connections in RestBooks. " + out["next"]
+    return made
 
 
 @mcp.tool()
 @refusing
 def start_bank_link(book: str, dry_run: bool = True) -> dict:
-    """Make a Plaid hosted link to connect a bank to this book. A person opens the address (staff, or the client it is
-    sent to) and logs in to the bank on Plaid's page; nobody types a bank login into RestBooks. Then check_bank_links.
-    The link stays open for seven days. A hosted server normally saves a finished link by itself; elsewhere check
-    within six hours of the person finishing, or the bank must be linked again."""
+    """Make a link to connect a bank to this book. Give the person open_at: a staff member opens it, signs in to
+    RestBooks with their authenticator code, and goes on to Plaid's page (made then, open for 30 minutes) to log in to
+    the bank; nobody types a bank login into RestBooks. It is for staff only and does nothing for a client. Without
+    open_at (books on this computer) url is Plaid's page. Then check_bank_links. The link stays open for seven days. A
+    hosted server normally saves a finished link by itself; elsewhere check within six hours of the person finishing,
+    or the bank must be linked again."""
     firm_id, actor = _who()
     if dry_run:
         return feeds.start_link(_conn(), firm_id, _book(book), actor, dry_run=True, via=_via())
-    return _write(feeds.start_link, False, _book(book))
+    book_id = _book(book)
+    return _bank_link(book_id, _write(feeds.start_link, False, book_id))
 
 
 @mcp.tool()
 @refusing
 def reconnect_bank_feed(book: str, feed_id: str, dry_run: bool = True) -> dict:
-    """Make a Plaid hosted link that logs an existing bank connection in again, for one that needs_attention or reconnect_soon (feed_id from
-    list_bank_feeds). A person opens it (staff, or the client it is sent to); it stays open for seven days. The
+    """Make a link that logs an existing bank connection in again, for one that needs_attention or reconnect_soon (feed_id from
+    list_bank_feeds). A staff member opens it at open_at, as for start_bank_link; it stays open for seven days. The
     accounts keep feeding the same ledger accounts. A hosted server sees by itself that it is done; elsewhere
     check_bank_links. Then sync_bank_feeds brings in what was missed."""
     firm_id, actor = _who()
     if dry_run:
         return feeds.start_reconnect(_conn(), firm_id, _book(book), actor, feed_id, dry_run=True, via=_via())
-    return _write(feeds.start_reconnect, False, _book(book), feed_id)
+    book_id = _book(book)
+    return _bank_link(book_id, _write(feeds.start_reconnect, False, book_id, feed_id))
 
 
 @mcp.tool()

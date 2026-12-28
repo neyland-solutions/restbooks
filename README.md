@@ -19,7 +19,8 @@ bank and card activity, code it, post journal entries, reconcile, and produce st
 | `ledger/qbo.py` | QuickBooks Online extractor: API -> import bundle (chart, classes, names, opening, Journal report, month-end trial balances), read-only |
 | `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
 | `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
-| `ledger/feeds.py` | Bank feeds through Plaid: hosted link, saved connection (token encrypted), link a bank account to a ledger account from a date, sync settled transactions into the bank inbox, daily pass |
+| `ledger/signin.py`, `ledger/mfa.py` | Hosted sign-in: who somebody is, sessions, rate limits; then the authenticator code every sign-in ends with |
+| `ledger/feeds.py` | Bank feeds through Plaid: a link only signed-in staff can open, saved connection (token encrypted), link a bank account to a ledger account from a date, sync settled transactions into the bank inbox, daily pass |
 | `ledger/recon.py` | Reconciliation: baseline for converted accounts, start (auto-clears what the bank feed proves), edit the statement date or balance, clear, status with hints, finish at zero difference, undo, kept reports |
 | `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class and provider summary |
 | `ledger/server.py` | Agent tool server (MCP, stdio): 22 reads, 28 writes, every write with dry run (default on) |
@@ -32,8 +33,10 @@ scripts/setup.sh --firm "My Bookkeeping" --name "Your Name" --email you@example.
 ```
 
 Builds and starts Postgres 16 and the app (`docker-compose.yml`), writes the settings file from `.env.example`
-with a random database password, then makes the firm and your sign-in. Open http://localhost:8080 and ask for a
-code; for a first try it is written to the log (`docker compose logs app | grep 'Sign-in code'`). For real use
+with a random database password and a random `LEDGER_MFA_KEY`, then makes the firm and your sign-in. Open
+http://localhost:8080 and ask for a code; for a first try it is written to the log
+(`docker compose logs app | grep 'Sign-in code'`). Then scan the QR code with an authenticator app: every sign-in
+asks for its code. An install from before that needs the key: run `scripts/setup.sh` again and it adds one. For real use
 set `LEDGER_SMTP_*` or `LEDGER_OIDC_*`, put a reverse proxy with TLS in front, and set `LEDGER_BASE_URL` to its
 https address and `LEDGER_PROXY_HOPS=1`. CI (`.github/workflows/ci.yml`) runs this exact install and signs in
 from outside (`scripts/smoke.py`) on every push.
@@ -110,9 +113,13 @@ banks), and apply for Production when ready. Set `PLAID_CLIENT_ID`, `PLAID_SECRE
 `LEDGER_FEED_KEY` (see Settings). Make the key with `python -m ledger feeds new-key` and keep it with the other
 secrets: it encrypts the stored bank connections, and losing it means every bank must be linked again.
 
-1. **Connect a bank** (Bank connections in the left menu, or `start_bank_link`) makes a Plaid hosted link. Open
-   it yourself or send it to the client: the bank login happens on Plaid's page, never in RestBooks. The link
-   stays open for seven days.
+1. **Connect a bank** (Bank connections in the left menu, or `start_bank_link`) makes a link that a
+   staff member opens within seven days. An agent that makes one gets a RestBooks address
+   (`<site>/bank-link/...`), never Plaid's: opening it takes a sign-in with an authenticator code, and only then is a
+   Plaid page made, for that person, good for 30 minutes. The bank login happens there, never in RestBooks.
+   Links are not for sending to clients: a client has no sign-in. Anyone who is passed the Plaid address itself can
+   use it until its 30 minutes are up, so do not pass it on. A local copy has no sign-in; there the Plaid page opens
+   straight away.
 2. When the person finishes, the connection is saved and the bank's accounts are listed. A hosted site (an https
    `LEDGER_BASE_URL`) does this by itself: Plaid calls `POST /plaid/webhook` and the site then asks Plaid what was
    linked. **Check for finished links** (`check_bank_links`) does it by hand. Plaid keeps a finished link for six
@@ -122,9 +129,9 @@ secrets: it encrypts the stored bank connections, and losing it means every bank
    left blank it is the day after the newest line already in that account, or the day after the closed period.
 4. **Sync** (`sync_bank_feeds`, or the daily upkeep call) pulls settled transactions; pending ones arrive once they
    post. A line the bank withdraws is excluded while still open; one the bank changes or withdraws after it was
-   decided is listed under `look_at` for a person. A bank that needs the client to log in again shows
+   decided is listed under `look_at` for a person. A bank that wants a new login shows
    **Needs attention**.
-5. **Reconnect** (`reconnect_bank_feed`) makes a link, open for seven days, to log that bank in again; many banks ask
+5. **Reconnect** (`reconnect_bank_feed`) makes the same kind of link to log that bank in again; many banks ask
    for this about once a year. The accounts keep feeding the same ledger accounts, and nothing comes in twice. The
    person ticks again which accounts to share: one they leave out is marked as not shared. A finished reconnect is
    seen the same way as a new link, and the daily pass also tries every bank that needs attention.
@@ -260,6 +267,7 @@ The mode comes from the environment. Nothing else switches it.
 | When | no `LEDGER_DATABASE_URL`, no sign-in settings | `LEDGER_NEON_AUTH_URL` and `LEDGER_BASE_URL` set (and `LEDGER_DATABASE_URL` on a host) |
 | Database | the local one under `LEDGER_DEV_HOME`, one connection | a pool, one connection per request, given back clean |
 | Who you are | `LEDGER_STAFF`, firm from `LEDGER_FIRM` | the signed-in staff member and their firm, from the session |
+| Two-step sign-in | none: there is no sign-in | always: an authenticator code at every sign-in |
 | Guard on writes | the per-process token, origin and host checks | session cookie, a write token tied to that session, same-origin check |
 | Host names answered | 127.0.0.1 and localhost | only the host in `LEDGER_BASE_URL` |
 | Agents | `python -m ledger.server` over stdio | the same, plus `/mcp` over HTTP when `LEDGER_MCP_HTTP=1` |
@@ -268,6 +276,7 @@ It refuses to start, naming what is missing and printing no values, when:
 
 - `LEDGER_DATABASE_URL` is set and sign-in is not configured. A hosted database is never served without sign-in.
 - Only one of `LEDGER_NEON_AUTH_URL` and `LEDGER_BASE_URL` is set.
+- `LEDGER_MFA_KEY` is missing or is not 32 bytes in base64. There is no setting that turns two-step sign-in off.
 - Either address is not `https://` (http is accepted only for `localhost`, for a trial on this machine,
   and never on Vercel), or `LEDGER_BASE_URL` has a path or query.
 - On Vercel (`VERCEL` set) with no `LEDGER_DATABASE_URL`.
@@ -285,6 +294,7 @@ opens no database.
 | `LEDGER_DATABASE_URL` | hosted | yes | Neon's direct address (no `-pooler` in the host name), with `sslmode=require`. |
 | `LEDGER_NEON_AUTH_URL` | hosted | no | The Neon Auth address of the same Neon project (ends in `/neondb/auth`). Public. |
 | `LEDGER_BASE_URL` | hosted | no | The site's public address, `https://...`, no path, no trailing slash. The only host name answered. |
+| `LEDGER_MFA_KEY` | hosted | yes | 32 random bytes, base64 (`python -m ledger mfa-key`). Encrypts authenticator secrets in the database. Lost: everyone must be reset (`staff --reset-mfa`) and set up again. |
 | `CRON_SECRET` | for upkeep | yes | Long random string, 16 characters or more. Vercel sends it with the daily upkeep call. Without it `/internal/upkeep` does not exist. |
 | `LEDGER_MCP_HTTP` | optional | no | `1`: agents may use `/mcp`. Unset or `0`: no such path and the MCP package is never loaded. |
 | `LEDGER_SESSION_HOURS` | optional | no | Longest a session lasts. Default 12. |
@@ -314,14 +324,16 @@ Local settings are unchanged: `LEDGER_DEV_HOME`, `LEDGER_FIRM`, `LEDGER_STAFF`, 
 - A session is a random value in a `__Host-ledger_session` cookie (HttpOnly, Secure, SameSite=Lax); only its
   hash is stored. Sign out deletes it. Changing someone's email or turning them off ends their sessions.
 - Refusals say one of two sentences and nothing more. Too many from one address get 429 for five minutes.
+- That is the first step. The session it starts reaches nothing until the second (next section).
 - Sign-ins, sign-outs, first links and refusals are audit rows. Repeated refusals are thinned (1st, 10th, 100th).
 
 Who may sign in, from the command line (run where `LEDGER_DATABASE_URL` points at the database meant):
 
-    python -m ledger staff --firm "<firm>"                                    list: name, email, role, linked, open sessions
+    python -m ledger staff --firm "<firm>"                                    list: name, email, role, linked, authenticator, open sessions
     python -m ledger staff --firm "<firm>" --name "<name>" --email <address>  add the person, or change their address
     python -m ledger staff --firm "<firm>" --name "<name>" --off              turn off (ends their sessions); --on turns back on
     python -m ledger staff --firm "<firm>" --name "<name>" --reset-link       forget the linked account, keep the address
+    python -m ledger staff --firm "<firm>" --name "<name>" --reset-mfa        lost phone and recovery codes: they set up a new authenticator
     python -m ledger staff --firm "<firm>" --name "<name>" --role admin       make them an admin; --role staff: not
 
 Roles: a staff member is an admin or staff. Both work on every client's books. Only admins see the firm's
@@ -335,6 +347,26 @@ becomes one; the local web client and the stdio tool server run on the owner's m
 first sign-in is gone (it was deleted and made again at Neon Auth), or the app now points at another Neon
 Auth (a new branch or project, so a staging copy of the database needs it for everyone who signed in on
 production). Their sessions end and their next sign-in links afresh.
+
+### Two-step sign-in
+
+Every hosted sign-in ends with a six-digit code from an authenticator app (TOTP), whichever way it began: Google, an
+emailed code or OpenID Connect. RestBooks does not take a provider's word for a second factor, because none of them
+reliably says whether one was used (`ledger/mfa.py`, `ledger/web/mfa_http.py`).
+
+- Until the code is in, a session reaches the code page and sign-out and nothing else: not a page, not `/api`, not the
+  consent page of a connector, not a bank link. One guard decides that for every path (`auth.Hosted`). It waits 30
+  minutes at most, and a right code gives the session a new token.
+- The first sign-in shows a QR code to scan, then ten recovery codes, once. Each signs the person in once.
+- Whoever gets into a person's mailbox or Google account before that person has set up an authenticator could set up
+  their own. Have everyone sign in as soon as they are added; Manage users shows who has not.
+- A code works once. Five wrong ones end the sign-in; ten in an hour lock that person out until the hour is over.
+- Lost phone: use a recovery code. Lost both: another admin uses **Reset authenticator** on Manage users, or
+  `staff --reset-mfa` on the command line. That ends the person's sessions and connectors. No agent or connector tool
+  can do it.
+- Secrets are encrypted with `LEDGER_MFA_KEY`; recovery codes are kept as keyed hashes. Setting up, resets, lockouts,
+  used recovery codes and wrong codes are audit rows, without the codes.
+- Agent tokens and the command line are not sign-ins by a person and are not asked for a code.
 
 ### Agents over HTTP
 
@@ -368,13 +400,15 @@ In `.mcp.json`, with the token in an environment variable of the machine that ru
 
 With `LEDGER_MCP_HTTP=1`, a staff member can also connect an app such as Claude to `/mcp` as themselves, with no
 token to copy: in Claude, Settings > Connectors > Add custom connector, address `https://<site>/mcp`. Claude finds
-out how to sign in from the 401, registers itself, and sends the person to RestBooks' own sign-in page and then
+out how to sign in from the 401, registers itself, and sends the person to RestBooks' own sign-in, authenticator code included, and then
 a consent page ("Claude wants to use RestBooks as you"). After Allow, Claude acts as that person
 (`ledger/oauth.py`, `ledger/web/oauth_http.py`; OAuth 2.1 as the MCP authorization spec has it).
 
 - Every write is recorded under the person's own actor, `via` = `connector: <app>`; `whoami` names them.
 - It stops when the person's sign-in is turned off or their email changes (`set_staff_signin`), when the app
   gives its token up, or when a refresh token is used twice (taken as copied).
+- It must be allowed again every 90 days, with an authenticator code. A connector allowed before two-step sign-in
+  existed stops until it is allowed again.
 - Registering grants nothing. PKCE (S256) is required. An app may only send the person back to `claude.ai`,
   `claude.com` (change with `LEDGER_CONNECTOR_HOSTS`, comma separated) or this machine.
 - Access tokens last an hour, refresh tokens 30 days and once each. Only hashes are stored; the upkeep pass
@@ -404,22 +438,27 @@ importing something that is not shipped.
 2. From a machine with the repo, with `LEDGER_DATABASE_URL` set in that window only (never in a file):
    `python -m ledger migrate`, then `python -m ledger staff --firm "<firm>" --name "<name>" --email <address>`.
 3. Make a Vercel project from the GitHub repo. Set `LEDGER_DATABASE_URL` (sensitive), `LEDGER_NEON_AUTH_URL`,
-   `LEDGER_BASE_URL` (the site's https address), `CRON_SECRET` (sensitive, long and random) and, for agents,
+   `LEDGER_BASE_URL` (the site's https address), `LEDGER_MFA_KEY` (sensitive), `CRON_SECRET` (sensitive, long and random) and, for agents,
    `LEDGER_MCP_HTTP=1`.
-4. Add the site's address to Neon Auth's trusted domains, then sign in.
+4. Add the site's address to Neon Auth's trusted domains, then sign in and set up your authenticator.
+
+Upgrading a site from before two-step sign-in: set `LEDGER_MFA_KEY` first (the new version does not start without it),
+run the schema change, then deploy. Everyone signs in again and sets up an authenticator; connectors are allowed again.
+Plaid addresses handed out before the upgrade keep working until they run out, up to seven days.
 
 ### Branches and deploys
 
 - GitHub holds the code; Vercel deploys from it. Nobody deploys from a laptop.
 - `master` is production. A merge into `master` is the deploy, and needs the maintainer's go-ahead.
-- `staging` is the staging site: its own fixed address, its own Neon branch, its own five settings (Vercel's
+- `staging` is the staging site: its own fixed address, its own Neon branch, its own settings (Vercel's
   Preview settings scoped to the `staging` branch), its own Neon Auth trusted domain. Changes are checked there
   before they are merged into `master`.
 - Work happens on feature branches merged into `staging`. No per-pull-request previews for now:
   `LEDGER_BASE_URL` is one exact host, so a preview at another address would refuse to start, which is right
   (it must never use production's database).
 - Anyone who signed in on production before the staging Neon branch was made needs `staff --reset-link` on
-  staging (the branch copies production's links to production's Neon Auth).
+  staging (the branch copies production's links to production's Neon Auth). It copies their authenticators too: staging
+  has its own `LEDGER_MFA_KEY`, which cannot read them, so each of them also needs `staff --reset-mfa` there.
 
 ### Schema changes
 

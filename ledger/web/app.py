@@ -6,7 +6,7 @@ Two modes, decided at start-up from the environment (auth.Settings.from_env; led
   localhost (a page on another site cannot reach it by pointing a host name at this machine), and takes a
   write only with this process's token, which only a page served from here can read (LocalOnly).
 - Hosted, when sign-in is configured (LEDGER_NEON_AUTH_URL and LEDGER_BASE_URL). Every page and /api route
-  needs a session; the firm and the staff actor are the signed-in person's; each request takes its own
+  needs a session that has entered its authenticator code; the firm and the staff actor are the signed-in person's; each request takes its own
   connection from the pool (auth.Hosted). With LEDGER_MCP_HTTP=1 the agent tool server answers on /mcp.
 
 A host (Vercel) imports this module and serves `app`, at the bottom, which builds itself from the
@@ -111,7 +111,10 @@ def create_app(conn=None, firm: str | None = None, staff: str | None = None, set
         await run_in_threadpool(db.close_pool)
 
     verifier, provider = settings.neon(http), settings.oidc(http)
+    from . import bank_link_http, mfa_http
     routes += auth.routes(settings, verifier, provider, mailer or settings.mailer())
+    routes += mfa_http.routes(settings)         # the authenticator code every sign-in ends with
+    routes += bank_link_http.routes()           # where a bank link opens, for a signed-in person
     if settings.mcp_http:
         # Imported only when it is on: the tool server and the MCP package are not loaded otherwise.
         from . import downloads_http, mcp_http, oauth_http

@@ -2,10 +2,11 @@
 // Admins only: the shell hides the way in from everyone else, and the API refuses them (403).
 //
 //   #/users          the Users tab (GET /api/firm/staff, the staff_members tool)
+//   Reset authenticator   POST /api/firm/staff/reset-mfa (a person only: no agent tool does it)
 //   #/users?add=1    opens the Add user drawer (POST /api/firm/staff, the set_staff_signin tool)
 //
-// Each row's Action: Edit (the sign-in email), and in its menu Make admin / Make staff, Make inactive / Make active and
-// Reset sign-in. A changed email, a reset or making someone inactive ends their open sessions. Admins see and change
+// Each row's Action: Edit (the sign-in email), and in its menu Make admin / Make staff, Make inactive / Make active,
+// Reset sign-in and Reset authenticator. A changed email, a reset or making someone inactive ends their open sessions. Admins see and change
 // users; staff work on every client but cannot. The firm always keeps one active admin (the server refuses otherwise).
 
 import { api } from '/static/api.js';
@@ -46,7 +47,7 @@ function addUser(hosted, onSaved) {
     onSaved: (r, p) => {
       const as = p.role === 'admin' ? ' as an admin' : '';
       toast(hosted
-        ? `${p.name} added${as}. They sign in at this site as ${p.email.toLowerCase()}. Nothing is emailed: send them the address.`
+        ? `${p.name} added${as}. They sign in at this site as ${p.email.toLowerCase()} and set up an authenticator app the first time. Nothing is emailed: send them the address.`
         : `${p.name} added${as}. They sign in to the hosted site as ${p.email.toLowerCase()}.`, { ms: 8000 });
       onSaved();
     },
@@ -111,6 +112,18 @@ async function resetLink(s, onSaved) {
   } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
+async function resetMfa(s, onSaved) {
+  const yes = await confirmDialog({ title: `Reset ${s.name}'s authenticator?`,
+    message: `For someone who lost their phone and their recovery codes. Make sure it is really ${s.name} asking. Their open sessions and connected apps end, and they set up a new authenticator at their next sign-in.`,
+    confirmLabel: 'Reset authenticator', danger: true });
+  if (!yes) return;
+  try {
+    await api.post('/api/firm/staff/reset-mfa', { name: s.name, dry_run: false });
+    toast(`${s.name}'s authenticator was reset. They set up a new one at their next sign-in.`);
+    onSaved();
+  } catch (e) { toast(e.message, { kind: 'error' }); }
+}
+
 export async function render(el, ctx) {
   const hosted = !!ctx.session.hosted;
   const holder = h('div');
@@ -129,6 +142,8 @@ export async function render(el, ctx) {
       : { label: 'Make active', onClick: () => setActive(s, true, draw) },
     { label: 'Reset sign-in', disabled: !s.linked || self(s), hint: !s.linked ? 'Not signed in yet' : self(s) ? 'This is you' : '',
       onClick: () => resetLink(s, draw) },
+    { label: 'Reset authenticator', disabled: !s.mfa || self(s), hint: !s.mfa ? 'Not set up yet' : self(s) ? 'This is you' : '',
+      onClick: () => resetMfa(s, draw) },
   ], { align: 'right' });
 
   function showCount() {
@@ -149,6 +164,8 @@ export async function render(el, ctx) {
         { key: 'name', label: 'Name', render: (s) => [s.name, s.me ? h('span', { class: 'muted' }, ' (you)') : null] },
         { key: 'email', label: 'Email', render: (s) => s.email || '--' },
         { key: 'status', label: 'Status', width: '14%', value: statusOf, render: (s) => h('span', { title: statusHint(s) }, statusOf(s)) },
+        { key: 'mfa', label: 'Two-step sign-in', width: '14%', value: (s) => (s.mfa ? 'On' : 'Not set up'),
+          render: (s) => h('span', { title: s.mfa ? 'Has an authenticator app set up' : 'Sets up an authenticator app at the next sign-in' }, s.mfa ? 'On' : 'Not set up') },
         { key: 'role', label: 'Role', width: '14%', value: (s) => ROLE[s.role] || s.role, render: (s) => h('span', { title: roleHint(s.role) }, ROLE[s.role] || s.role) },
         { key: 'action', label: 'Action', align: 'right', width: '160px', sortable: false, render: (s) => {
           const caret = h('button', { type: 'button', class: 'mu-caret', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `More for ${s.name}`,

@@ -31,3 +31,16 @@ body.signin.returning .signin-wait { display: block; position: fixed; inset: 0; 
 .signin-wait .spin { position: absolute; left: calc(50% + 38px); top: 45%; }
 #open-signin .or { text-align: center; color: var(--muted); font-size: 13px; margin: 18px 0 -8px; }
 #open-signin .again { margin-top: 12px; font-size: 13px; }
+
+/* The code page (ledger/web/mfa_http.py): QR code, recovery codes, and links that are buttons. */
+#open-signin p { font-size: 14px; }
+#open-signin form.again { margin-top: 6px; }
+#open-signin .signin-link { border: 0; background: none; padding: 0; color: var(--muted); font-size: 13px; cursor: pointer; text-decoration: underline; }
+.mfa-steps { list-style-position: inside; padding: 0; margin: 14px 0 0; text-align: left; font-size: 14px; }
+.mfa-steps .mfa-qr { list-style: none; counter-increment: list-item 0; text-align: center; margin: 6px 0; }
+.mfa-qr svg { max-width: 100%; height: auto; background: #fff; }
+.mfa-key { margin-top: 10px; text-align: left; font-size: 13px; color: var(--muted); }
+.mfa-key code { user-select: all; overflow-wrap: anywhere; color: var(--text); font-size: 14px; }
+.mfa-codes { list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 14px; margin: 14px 0; border: 1px solid var(--line); border-radius: 8px; }
+.mfa-codes code { font-size: 15px; letter-spacing: .04em; }
+#bank-link .btn { width: 100%; justify-content: center; height: 38px; margin: 12px 0; }

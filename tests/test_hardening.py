@@ -116,12 +116,16 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                     assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next="), (method, path)
                 else:
                     assert answer.status_code == 401, (method, path, answer.status_code)
+            elif path in ("/mfa", "/mfa/check", "/mfa/enroll", "/mfa/leave"):    # nobody is signing in here: to the sign-in page
+                assert answer.status_code in (303, 405) and answer.headers.get("location", "/login").startswith(("/login", "/mfa")), (method, path, answer.status_code)
+            elif path == "/bank-link/{id}" and method in ("GET", "HEAD"):
+                assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next=%2Fbank-link%2F"), (method, path)
             elif path == "/" and method in ("GET", "HEAD"):
                 assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next=%2F%3F"), (method, path)
             else:
                 assert answer.status_code == 401 and (method == "HEAD" or answer.json()["signed_out"] is True), (method, path, answer.status_code)
             assert not leaked(answer, a), (method, path)
-            assert "set-cookie" not in answer.headers or (path == "/logout" and '=""' in answer.headers["set-cookie"]), (method, path)   # only sign-out, clearing it
+            assert "set-cookie" not in answer.headers or (path in ("/logout", "/mfa/leave") and '=""' in answer.headers["set-cookie"]), (method, path)   # only sign-out, clearing it
             checked += 1
     # Nothing moved. The one new audit row is the refusal of the empty sign-in token.
     assert checked >= 7 * 60 and state(conn, a)[1:] == before[1:]

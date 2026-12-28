@@ -2,6 +2,7 @@
 a fake mail server and a fake OpenID provider that live in this file. No network. Made-up people only."""
 import base64
 import json
+import os
 import time
 import uuid
 from urllib.parse import parse_qs, urlsplit
@@ -15,6 +16,7 @@ from starlette.testclient import TestClient
 from ledger import commands as cmd, db, signin, upkeep
 from ledger.web import auth, mail
 from ledger.web.app import create_app
+from test_signin import enter_code  # noqa: F401
 
 SITE = "https://books.made-up.invalid"
 ISSUER = "https://id.made-up.invalid"
@@ -126,7 +128,8 @@ def signed_in(s, browser=None) -> dict | None:
 
 # ---- settings
 
-BASE = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_BASE_URL": SITE}
+KEY = {"LEDGER_MFA_KEY": os.environ["LEDGER_MFA_KEY"]}
+BASE = {**KEY, "LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_BASE_URL": SITE}
 SMTP = {"LEDGER_SMTP_HOST": "smtp.made-up.invalid", "LEDGER_SMTP_FROM": "books@made-up.invalid"}
 OIDC = {"LEDGER_OIDC_ISSUER": ISSUER, "LEDGER_OIDC_CLIENT_ID": CLIENT_ID, "LEDGER_OIDC_CLIENT_" + "SECRET": CLIENT_KEY}
 
@@ -140,7 +143,7 @@ def test_settings_for_email_codes_and_openid():
     assert CLIENT_KEY not in repr(s)
     both = auth.Settings.from_env({**BASE, **SMTP, **OIDC, "LEDGER_SMTP_SECURITY": "tls"})
     assert both.email_codes and both.oidc_issuer and both.smtp.port == 465
-    trial = auth.Settings.from_env({"LEDGER_BASE_URL": "http://localhost:8775", "LEDGER_EMAIL_CODES_TO_LOG": "1"})
+    trial = auth.Settings.from_env({**KEY, "LEDGER_BASE_URL": "http://localhost:8775", "LEDGER_EMAIL_CODES_TO_LOG": "1"})
     assert trial.codes_to_log and isinstance(trial.mailer(), mail.LogMailer)
 
 
@@ -175,7 +178,9 @@ def test_a_code_by_email_signs_a_staff_member_in(site, conn):
     code = site["mail"].last(a["email"])
     assert conn.execute("select count(*) from signin_code where code_hash like %s", (f"%{code}%",)).fetchone()[0] == 0     # only a hash is kept
     r = post(site, "/auth/email/check", {"email": a["email"], "code": code, "next": "/books"})
-    assert r.status_code == 303 and r.headers["location"] == "/books" and "__Host-ledger_session" in r.headers["set-cookie"]
+    assert r.status_code == 303 and r.headers["location"] == "/mfa?next=%2Fbooks" and "__Host-ledger_session" in r.headers["set-cookie"]
+    assert signed_in(site) is None                          # the code from the authenticator is still to come
+    assert 'href="/books"' in enter_code(site["browser"], a["email"], next="/books").text
     who = signed_in(site)
     assert who and who["staff"] == "Avocet Preparer"
     # Good once.
@@ -256,7 +261,8 @@ def test_openid_signs_a_staff_member_in_and_links_the_account(site, conn):
     a, idp = site["a"], site["idp"]
     code, state = idp.authorize(start(site, next="/reports"), "sub-avocet", a["email"])
     r = site["browser"].get("/auth/oidc/callback", params={"code": code, "state": state})
-    assert r.status_code == 303 and r.headers["location"] == "/reports"
+    assert r.status_code == 303 and r.headers["location"] == "/mfa?next=%2Freports" and signed_in(site) is None
+    enter_code(site["browser"], a["email"])
     assert signed_in(site)["staff"] == "Avocet Preparer"
     assert idp.token_posts[-1]["code_verifier"][0] and idp.token_posts[-1]["redirect_uri"] == [SITE + "/auth/oidc/callback"]
     linked = conn.execute("select signin_issuer, signin_subject from actor where id = %s", (a["staff"],)).fetchone()

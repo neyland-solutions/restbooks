@@ -9,7 +9,7 @@ How it goes, as the MCP authorization spec has it:
    /.well-known/oauth-authorization-server.
 3. It registers at /oauth/register and gets a client_id. That grants nothing.
 4. It sends the person's browser to /oauth/authorize. That page needs a session like any other, so someone not
-   signed in goes through /login first and comes back. The page says which client is asking, who they are
+   signed in goes through /login and their authenticator code first and comes back. The page says which client is asking, who they are
    signed in as, and where they will be sent; Allow posts to /oauth/allow from the page (a write, so it must
    carry the session's write token, as every write from the screens does) and the browser goes back to the
    client with a code.
@@ -194,7 +194,7 @@ def routes(settings: auth.Settings) -> list[Route]:
             return _json({"redirect": _with_query(uri, {"error": "access_denied", "error_description": "The person said no.",
                                                         "state": q.get("state")})})
         resource_given = (q.get("resource") or "").rstrip("/") or None
-        code = oauth.allow(who["conn"], {"actor_id": who["actor_id"], "firm_id": who["firm_id"]}, cl, uri, q["code_challenge"], scope,
+        code = oauth.allow(who["conn"], {"actor_id": who["actor_id"], "firm_id": who["firm_id"], "mfa_at": who["mfa_at"]}, cl, uri, q["code_challenge"], scope,
                            resource_given)
         return _json({"redirect": _with_query(uri, {"code": code, "state": q.get("state"), "iss": issuer})})
 

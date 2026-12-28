@@ -2,8 +2,9 @@
 //
 //   #/banking/feeds     GET /api/books/<book>/bank/feeds (the list_bank_feeds tool)
 //
-// Connect a bank makes a Plaid hosted link (start_bank_link). Staff open it in a new tab, or copy it to send to the
-// client; the bank login happens on Plaid's page, never here. "Check for finished links" saves the connection
+// Connect a bank makes a link (start_bank_link) and opens it: only then is there a Plaid page, made for the person who
+// opens it and good for 30 minutes. A link an agent or a colleague made waits here with an Open button. The bank login
+// happens on Plaid's page, never here. "Check for finished links" saves the connection
 // (check_bank_links). Then each bank account is linked to its ledger account from a start date
 // (link_bank_feed_account). A bank that wants a new login is logged in again with Reconnect (reconnect_bank_feed),
 // a link of the same kind that keeps the accounts and what they feed. Sync now pulls new lines in (sync_bank_feeds; the host also runs it daily).
@@ -18,17 +19,11 @@ const save = (path, body = {}) => api.bpost(path, { ...body, dry_run: false });
 
 const STATUS = { active: ['Connected', 'ok'], needs_attention: ['Needs attention', 'warn'] };
 
-function copy(text) {
-  navigator.clipboard.writeText(text).then(() => toast('Link copied. Send it to the client; it stays open for seven days.'),
-    () => toast('Could not copy. Select the address and copy it.', { kind: 'error' }));
-}
-
-function linkRow(l) {
-  const a = h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open link');
+function linkRow(l, open) {
   return h('div', { class: 'bf-link' },
     h('span', null, h('strong', null, l.feed_id ? `Reconnect ${l.reconnects || 'the bank'}` : 'Connect a bank'), `. Made ${fmtDateTime(l.created_at)}, open until ${fmtDateTime(l.expires_at)}`),
     h('span', { class: 'grow' }),
-    a, button('Copy link', { small: true, onClick: () => copy(l.url) }));
+    button('Open', { small: true, onClick: () => open(l.id) }));
 }
 
 function syncSummary(feedsOut) {
@@ -79,7 +74,7 @@ function feedCard(f, accounts, redraw, reconnectBank) {
   } });
   const attention = f.status === 'needs_attention' || f.reconnect_soon;
   const again = button('Reconnect', { kind: attention ? 'primary' : 'default', onClick: () => reconnectBank(f),
-    title: 'Make a link to log in to this bank again. The accounts keep feeding the same ledger accounts.' });
+    title: 'Log in to this bank again on Plaid\'s page. The accounts keep feeding the same ledger accounts.' });
   const remove = button('Remove', { onClick: async () => {
     if (!await confirmDialog({ title: `Remove ${f.institution || 'this bank'}?`, danger: true, confirmLabel: 'Remove',
       message: 'The connection ends at Plaid and its accounts stop feeding. Lines already in Bank transactions stay. To connect it again, start a new link.' })) return;
@@ -88,9 +83,9 @@ function feedCard(f, accounts, redraw, reconnectBank) {
   return card(f.institution || 'Bank', [
     h('div', { class: 'bf-status' }, badge(label, kind),
       h('span', { class: 'muted' }, f.last_sync_at ? ` Last synced ${fmtDateTime(f.last_sync_at)}` : ' Not synced yet')),
-    f.reconnect_soon ? h('p', { class: 'bf-warn' }, `The bank's permission runs out ${fmtDateTime(f.access_ends_at)}, and new activity stops then. Use Reconnect before that, then open the link or send it to the client.`)
+    f.reconnect_soon ? h('p', { class: 'bf-warn' }, `The bank's permission runs out ${fmtDateTime(f.access_ends_at)}, and new activity stops then. Use Reconnect before that.`)
       : attention ? h('p', { class: 'bf-warn' }, (f.last_error || 'The bank needs the client to log in again.')
-      + ' Use Reconnect, then open the link or send it to the client.') : null,
+      + ' Use Reconnect.') : null,
     ...f.accounts.map((fa) => accountRow(fa, accounts, redraw)),
   ], { actions: attention ? [again, sync, remove] : [sync, again, remove] });
 }
@@ -112,23 +107,36 @@ export async function render(el, ctx) {
     if (data.open_links.length) {
       add(holder, card('Links waiting to be finished', [
         h('p', { class: 'muted' }, 'A finished link is normally saved by itself within minutes; reload this page to see it. If it is not here, check for finished links the same day: Plaid keeps one for six hours.'),
-        ...data.open_links.map(linkRow),
+        ...data.open_links.map((l) => linkRow(l, openPlaid)),
       ], { actions: [button('Check for finished links', { kind: 'primary', onClick: check })] }));
     }
     if (!data.feeds.length && !data.open_links.length) {
       add(holder, emptyState('No banks connected',
-        'Connect a bank to bring its activity into Bank transactions every day. You open the link yourself, or send it to the client.'));
+        'Connect a bank to bring its activity into Bank transactions every day. You log in to the bank on Plaid\'s page.'));
     }
     for (const f of data.feeds) add(holder, feedCard(f, accounts, draw, (feed) => openLink(`/bank/feeds/${feed.id}/reconnect`)));
   });
 
-  async function openLink(path) {
+  // The tab is opened first, while the click still counts, so the browser does not block it.
+  async function openPlaid(id, tab = window.open('about:blank', '_blank')) {
+    if (tab) tab.opener = null;
     try {
-      const r = (await save(path)).result;
-      window.open(r.url, '_blank', 'noopener');
-      toast('Plaid opened in a new tab. Or copy the link below to send to the client.', { ms: 8000 });
+      const r = (await save(`/bank/feeds/links/${id}/open`)).result;
+      if (r.finished) {
+        if (tab) tab.close();
+        toast('This link was finished already, and is saved now.');
+      } else if (tab) {
+        tab.location.replace(r.url);
+        toast('Plaid opened in a new tab. It stays open for 30 minutes.', { ms: 8000 });
+      } else location.assign(r.url);
       draw();
-    } catch (e) { toast(e.message, { kind: 'error' }); }
+    } catch (e) { if (tab) tab.close(); toast(e.message, { kind: 'error' }); draw(); }
+  }
+
+  async function openLink(path) {
+    const tab = window.open('about:blank', '_blank');
+    try { await openPlaid((await save(path)).result.link_id, tab); }
+    catch (e) { if (tab) tab.close(); toast(e.message, { kind: 'error' }); }
   }
 
   async function check() {

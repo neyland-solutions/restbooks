@@ -21,7 +21,8 @@ dependencies = [
     "pyjwt[crypto]>=2.8",         # checks the sign-in token's signature
     "mcp>=2.3,<3",                # the agent tool server (ledger/server.py); on the host only loaded when LEDGER_MCP_HTTP=1
     "fpdf2>=2.8",                 # the monthly statement package PDF (ledger/package.py)
-    "cryptography>=42",           # encrypts bank feed access tokens (ledger/feeds.py); pyjwt[crypto] brings it too
+    "cryptography>=42",           # encrypts bank feed access tokens and authenticator secrets (ledger/feeds.py, mfa.py); pyjwt[crypto] brings it too
+    "segno>=1.6",                # draws the QR code an authenticator app scans (ledger/web/mfa_http.py)
 ]
 
 # Not a package to build and install: the host installs the dependencies and runs the code as it lies in

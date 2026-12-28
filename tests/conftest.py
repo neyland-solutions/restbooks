@@ -1,3 +1,4 @@
+import base64
 import os
 
 import pytest
@@ -11,6 +12,9 @@ for _name in ("LEDGER_DATABASE_URL", "LEDGER_NEON_AUTH_URL", "LEDGER_BASE_URL", 
               "LEDGER_SMTP_PASSWORD", "LEDGER_OIDC_CLIENT_SECRET",
               "PLAID_CLIENT_ID", "PLAID_" + "SECRET", "PLAID_ENV", "LEDGER_FEED_KEY"):   # never a real Plaid account
     os.environ.pop(_name, None)
+# Every hosted sign-in ends with an authenticator code, so the hosted app needs a key: a made-up one.
+MFA_KEY = base64.urlsafe_b64encode(b"made-up-mfa-key-for-tests-000001").decode()
+os.environ["LEDGER_MFA_KEY"] = MFA_KEY
 
 
 @pytest.fixture(scope="session")

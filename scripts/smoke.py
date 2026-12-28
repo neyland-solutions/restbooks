@@ -1,17 +1,25 @@
 """A running copy of the app, checked from outside the way a person would use it: the sign-in page loads with
-its security headers, a code is asked for, read from the server's log, handed in, and the session then reads
-the firm. Standard library only, so it runs anywhere. Used by CI against docker compose; works against any
+its security headers, a code is asked for, read from the server's log, handed in, and then a code
+from an authenticator app, before which nothing is served. The session then reads the firm. Standard library only, so it runs anywhere. Used by CI against docker compose; works against any
 copy whose codes go to the log (LEDGER_EMAIL_CODES_TO_LOG=1).
 
-    python scripts/smoke.py --base http://localhost:8080 --email you@example.com --logs "docker compose logs app"
+    python scripts/smoke.py --base http://localhost:8080 --email you@example.com --logs "docker compose logs app" --authenticator smoke-authenticator.json
+
+The first run sets the authenticator up and keeps it in the file --authenticator names; a later run (after a
+restart, say) signs in with it. Use it only with a made-up person.
 
 Exits 0 when every check passes; otherwise prints which one failed and exits 1.
 """
 import argparse
+import base64
+import hashlib
+import hmac
 import http.cookiejar
 import json
+import pathlib
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import time
@@ -25,12 +33,20 @@ def fail(what: str) -> None:
     sys.exit(1)
 
 
+def app_code(secret: str, step: int) -> str:
+    """What an authenticator app shows for this secret during one 30 second step."""
+    mac = hmac.new(base64.b32decode(secret + "=" * (-len(secret) % 8)), struct.pack(">Q", step), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(struct.unpack('>I', mac[at:at + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
     ap.add_argument("--email", required=True)
     ap.add_argument("--staff", help="the staff member's name the session should show")
     ap.add_argument("--logs", required=True, help="a command that prints the server's log")
+    ap.add_argument("--authenticator", type=pathlib.Path, required=True, help="file that keeps the made-up person's authenticator between runs")
     a = ap.parse_args()
     base = a.base.rstrip("/")
     jar = http.cookiejar.CookieJar()
@@ -85,6 +101,27 @@ def main() -> None:
     status, _, body = call("/auth/email/check", {"email": a.email, "code": code, "next": "/"})
     if status != 200:
         fail(f"handing in the right code (status {status})")
+    if call("/api/books")[0] != 401 or call("/api/session")[0] != 401:
+        fail("the API answered before the authenticator code")
+    print("ok  nothing is served before the authenticator code")
+    first = not a.authenticator.exists()
+    if first:
+        shown = re.search(r"<code>([A-Z2-7 ]+)</code>", body)
+        if not shown or "<svg" not in body:
+            fail("no authenticator to set up at the first sign-in")
+        kept = {"secret": shown.group(1).replace(" ", ""), "step": 0}
+    else:
+        kept = json.loads(a.authenticator.read_text(encoding="utf-8"))
+        if "authenticator app" not in body or "<svg" in body:
+            fail("the authenticator set up earlier was not asked for")
+    while int(time.time()) // 30 <= kept["step"]:       # a code works once: wait for the next one
+        time.sleep(1)
+    kept["step"] = int(time.time()) // 30
+    status, _, body = call("/mfa/enroll" if first else "/mfa/check", {"code": app_code(kept["secret"], kept["step"]), "next": "/"})
+    if status != 200 or (first and "recovery codes" not in body):
+        fail(f"the authenticator code (status {status})")
+    a.authenticator.write_text(json.dumps(kept), encoding="utf-8")
+    print("ok  authenticator " + ("set up" if first else "code taken"))
     status, _, body = call("/api/session")
     if status != 200:
         fail(f"the session after signing in (status {status})")

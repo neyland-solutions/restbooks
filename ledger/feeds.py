@@ -3,8 +3,12 @@ without files. Lines from a feed go through bank.import_lines like any other imp
 matching and review are the same as for a statement or a download.
 
 Flow:
-  start_link    makes a Plaid hosted link. Staff open it themselves, or send it to the client; either way the bank
-                login happens on Plaid's page, never in RestBooks.
+  start_link    asks for a bank to be connected. That makes a request (bank_link_request), open for REQUEST_DAYS, and
+                nothing at Plaid: whoever asked, a person or an agent, never gets a Plaid address from it.
+  open_link     a staff member opens the request, signed in and with their authenticator code entered (the hosted app
+                lets nobody else reach it), and only then is a Plaid hosted link made, for OPEN_MINUTES. The bank login
+                happens on Plaid's page, never in RestBooks. Anyone holding a Plaid address can use it while it lasts,
+                so it is handed to that browser only, is not stored, and is in no list, tool answer or audit row.
   check_links   once the link is finished, trades Plaid's one-time token for the connection (bank_feed) and lists
                 the bank's accounts (bank_feed_account). Plaid keeps a finished link's token for six hours only, so
                 nobody has to remember: Plaid tells the hosted app the moment a link is finished (WEBHOOK_PATH,
@@ -14,7 +18,7 @@ Flow:
   sync          pulls what is new (Plaid's /transactions/sync, from the saved cursor) into the inbox. Settled
                 transactions only: a pending one arrives once it posts. The host runs it daily (sync_all); staff
                 and agents can run it any time.
-  start_reconnect  makes a hosted link for a connection the bank wants a new login for (many banks ask about once a
+  start_reconnect  makes the same kind of request for a connection the bank wants a new login for (many banks ask about once a
                 year). The connection, its accounts and what they feed stay as they are; check_links, Plaid's notice or
                 the daily pass sees that it is done.
                 A bank that gave its permission for a limited time is shown as one to reconnect WARN_DAYS before it
@@ -47,7 +51,8 @@ from .errors import CommandError
 log = logging.getLogger("ledger.feeds")
 
 PLAID_URLS = {"sandbox": "https://sandbox.plaid.com", "production": "https://production.plaid.com"}
-LINK_DAYS = 7                 # how long a hosted link stays open: Plaid's own default for a link sent by email
+REQUEST_DAYS = 7              # how long a request to connect or reconnect a bank can be opened
+OPEN_MINUTES = 30             # how long the Plaid page made for a person who opens one lasts
 WARN_DAYS = 7                 # how long before a bank's permission runs out it is shown as one to reconnect
 WEBHOOK_PATH = "/plaid/webhook"     # where Plaid tells the hosted app that a link was finished (web/auth.py)
 PAGE = 500                    # transactions per /transactions/sync call (Plaid's most)
@@ -190,7 +195,7 @@ def list_feeds(conn, firm_id, book_id) -> dict:
             "fa.not_shared_since, a.id as account_id, a.name as account from bank_feed_account fa left join account a on a.id = fa.account_id "
             "where fa.feed_id = %s order by fa.name, fa.mask", (f["id"],))
     links = audit.rows(conn,       # feed_id on an open link: it reconnects that bank; none: it connects a new one
-        "select l.id, l.url, l.created_at, l.expires_at, l.feed_id, f.institution as reconnects from bank_feed_link l "
+        "select l.id, l.created_at, l.expires_at, l.feed_id, f.institution as reconnects from bank_link_request l "
         "left join bank_feed f on f.id = l.feed_id where l.book_id = %s and l.finished_at is null "
         "and l.expires_at > now() order by l.created_at desc", (b["id"],))
     return {"set_up": not configured(), "feeds": feeds, "open_links": links}
@@ -207,72 +212,124 @@ def webhook_url(env=None) -> str | None:
 
 @_tx
 def start_link(conn, firm_id, book_id, actor_id, *, dry_run: bool = False, via=None) -> dict:
-    """A Plaid hosted link for this book. Open it, or send it to the client; then check_links. A dry run checks the
-    settings and asks Plaid for nothing."""
+    """Ask for a bank to be connected to this book. A signed-in staff member then opens it (open_link). Nothing is asked
+    of Plaid yet; the settings are checked."""
     b = _book(conn, firm_id, book_id)
-    p = provider()
+    provider()
     _key()                                   # refuse now rather than after the person has linked their bank
     if dry_run:
-        return {"dry_run": True, "would": f"make a Plaid link for {b['name']}, open for {LINK_DAYS} days"}
-    return _new_link(conn, firm_id, b, actor_id, p, "start_link", via,
-                     {"products": ["transactions"], "transactions": {"days_requested": HISTORY_DAYS}})
+        return {"dry_run": True, "would": f"make a link to connect a bank to {b['name']}, open for {REQUEST_DAYS} days"}
+    return _new_request(conn, firm_id, b, actor_id, "start_link", via)
 
 
 @_tx
 def start_reconnect(conn, firm_id, book_id, actor_id, feed, *, dry_run: bool = False, via=None) -> dict:
-    """A Plaid hosted link that logs an existing connection in again (Plaid's update mode). Nothing is set up anew:
-    the accounts keep feeding the same ledger accounts, and lines already in are not brought in twice."""
+    """Ask for an existing connection to be logged in again (Plaid's update mode), opened like start_link's. Nothing is
+    set up anew: the accounts keep feeding the same ledger accounts, and lines already in are not brought in twice."""
     b = _book(conn, firm_id, book_id)
     f = _feed(conn, b, feed)
-    bank_name = f["institution"] or "the bank"
-    p = provider()
-    token = unseal(f["token_enc"])
+    provider()
+    unseal(f["token_enc"])                   # refuse now if the connection cannot be read
     if dry_run:
-        return {"dry_run": True, "would": f"make a Plaid link to reconnect {bank_name}, open for {LINK_DAYS} days"}
+        return {"dry_run": True, "would": f"make a link to reconnect {f['institution'] or 'the bank'}, open for {REQUEST_DAYS} days"}
+    return _new_request(conn, firm_id, b, actor_id, "start_reconnect", via, f["id"])
+
+
+def _new_request(conn, firm_id, b, actor_id, action, via, feed_id=None) -> dict:
+    r = audit.one(conn, "insert into bank_link_request (firm_id, book_id, feed_id, created_by, expires_at) "
+                        "values (%s, %s, %s, %s, now() + make_interval(days => %s)) returning id, expires_at",
+                  (firm_id, b["id"], feed_id, actor_id, REQUEST_DAYS))
+    audit.record(conn, firm_id, b["id"], actor_id, action, "bank_link_request", r["id"],
+                 after={"expires_at": r["expires_at"], **({"feed_id": feed_id} if feed_id else {})}, via=via)
+    return {"link_id": r["id"], "expires_at": r["expires_at"],
+            "next": f"A staff member opens it in RestBooks and logs in to the bank on Plaid's page, within {OPEN_MINUTES} minutes of opening it. " +
+                    ("A finished link is normally saved by itself; if it is not, check the links the same day." if webhook_url() else
+                     "When the bank is linked, check the links within six hours: Plaid keeps a finished link no longer.")}
+
+
+def link_request(conn, firm_id, request_id, *, lock: bool = False) -> dict:
+    """A request that can still be opened: what it is for. Refused when it is another firm's, finished or too old."""
+    r = audit.one(conn, "select r.id, r.book_id, r.feed_id, b.name as book, f.institution as reconnects, r.finished_at is not null as finished, "
+                        "r.expires_at > now() as live from bank_link_request r join book b on b.id = r.book_id "
+                        "left join bank_feed f on f.id = r.feed_id where r.id = %s and r.firm_id = %s" + (" for update of r" if lock else ""),
+                  (_uuid(request_id), firm_id)) if _uuid(request_id) else None
+    if r is None:
+        raise CommandError("There is no such bank link.")
+    if r["finished"]:
+        raise CommandError("This bank link is already done with. Look at Bank connections.")
+    if not r["live"]:
+        raise CommandError("This bank link has run out. Make a new one on Bank connections.")
+    return r
+
+
+@_tx
+def open_link(conn, firm_id, book_id, actor_id, request_id, *, dry_run: bool = False, via=None) -> dict:
+    """Make the Plaid page for a request, for the staff member opening it now: {"url", "expires_at"}. Never offered to
+    agents over the network: the hosted app reaches it only from a session that entered its authenticator code. If an
+    earlier opening turns out to be finished, that is saved instead ({"finished": True, "linked": [...]})."""
+    b = _book(conn, firm_id, book_id)
+    r = link_request(conn, firm_id, request_id, lock=True)
+    if r["book_id"] != b["id"]:
+        raise CommandError("There is no such bank link.")
+    p = provider()
+    _key()
+    if dry_run:
+        return {"dry_run": True, "would": f"make a Plaid page for {b['name']}, open for {OPEN_MINUTES} minutes"}
+    done = []
+    for (earlier,) in conn.execute("select id from bank_feed_link where request_id = %s and finished_at is null "
+                                   "and expires_at > now() - interval '1 day' order by created_at", (r["id"],)).fetchall():
+        done += _finish(conn, firm_id, b, actor_id, p, earlier, via) or []
+    if done:
+        return {"link_id": r["id"], "finished": True, "linked": done}
+    if not r["feed_id"]:
+        return _new_link(conn, firm_id, b, actor_id, p, r, via, {"products": ["transactions"], "transactions": {"days_requested": HISTORY_DAYS}})
+    f = _feed(conn, b, r["feed_id"])
     try:
-        return _new_link(conn, firm_id, b, actor_id, p, "start_reconnect", via, {"access_token": token}, f["id"])
+        return _new_link(conn, firm_id, b, actor_id, p, r, via, {"access_token": unseal(f["token_enc"])})
     except FeedError as e:
         if e.code in ("ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"):
-            raise CommandError(f"Plaid no longer has the connection to {bank_name}, so it cannot be reconnected. "
+            raise CommandError(f"Plaid no longer has the connection to {f['institution'] or 'the bank'}, so it cannot be reconnected. "
                                "Remove it and connect the bank again.") from None
         raise
 
 
-def _new_link(conn, firm_id, b, actor_id, p, action, via, asks, feed_id=None) -> dict:
-    """Ask Plaid for a hosted link and keep it. asks: what the link is for, in Plaid's terms."""
+def _new_link(conn, firm_id, b, actor_id, p, request, via, asks) -> dict:
+    """Ask Plaid for a hosted link. Its token is kept, to ask what became of it; its address is only returned.
+    asks: what the link is for, in Plaid's terms."""
     hook = webhook_url()
     out = p.call("/link/token/create", {
         "client_name": p.client_name, "language": "en", "country_codes": ["US"],
-        "user": {"client_user_id": str(b["id"])}, "hosted_link": {"url_lifetime_seconds": LINK_DAYS * 86400},
+        "user": {"client_user_id": str(b["id"])}, "hosted_link": {"url_lifetime_seconds": OPEN_MINUTES * 60},
         **asks, **({"webhook": hook} if hook else {})})
     url = out.get("hosted_link_url")
     if not url:
         raise FeedError("Plaid made the link but sent no hosted link address. Hosted Link may need turning on for this "
                         "Plaid account (Plaid dashboard, Link).")
-    expires = _when(out.get("expiration")) or datetime.now(timezone.utc) + timedelta(days=LINK_DAYS)
+    expires = _when(out.get("expiration")) or datetime.now(timezone.utc) + timedelta(minutes=OPEN_MINUTES)
     link_id = conn.execute(
-        "insert into bank_feed_link (firm_id, book_id, provider, link_token, url, created_by, expires_at, feed_id) "
-        "values (%s, %s, 'plaid', %s, %s, %s, %s, %s) returning id",
-        (firm_id, b["id"], out["link_token"], url, actor_id, expires, feed_id)).fetchone()[0]
-    audit.record(conn, firm_id, b["id"], actor_id, action, "bank_feed_link", link_id,
-                 after={"expires_at": expires, **({"feed_id": feed_id} if feed_id else {})}, via=via)
-    return {"link_id": link_id, "url": url, "expires_at": expires,
-            "next": "Open the address (or send it to the client). " +
-                    ("A finished link is normally saved by itself; if it is not, check the links the same day." if hook else
-                     "When the bank is linked, check the links within six hours: Plaid keeps a finished link no longer.")}
+        "insert into bank_feed_link (firm_id, book_id, provider, link_token, url, created_by, expires_at, feed_id, request_id) "
+        "values (%s, %s, 'plaid', %s, '', %s, %s, %s, %s) returning id",
+        (firm_id, b["id"], out["link_token"], actor_id, expires, request["feed_id"], request["id"])).fetchone()[0]
+    audit.record(conn, firm_id, b["id"], actor_id, "open_bank_link", "bank_feed_link", link_id,
+                 after={"request": request["id"], "expires_at": expires}, via=via)
+    return {"link_id": request["id"], "url": url, "expires_at": expires}
 
 
 def check_links(conn, firm_id, book_id, actor_id, *, dry_run: bool = False, via=None) -> dict:
     """Finish every link of the book that the person has completed at Plaid: the bank connection and its accounts
     are saved. Plaid's one-time token can be traded only once, so a dry run only says what is waiting."""
     b = _book(conn, firm_id, book_id)
+    unopened = {r[0] for r in conn.execute("select id from bank_link_request where book_id = %s and finished_at is null and expires_at > now()",
+                                           (b["id"],)).fetchall()}
     links = audit.rows(conn,
-        "select id, link_token, feed_id from bank_feed_link where book_id = %s and finished_at is null "
+        "select id, link_token, feed_id, request_id from bank_feed_link where book_id = %s and finished_at is null "
         "and expires_at > now() - interval '1 day' order by created_at", (b["id"],))
+    if not links and unopened:
+        return {"dry_run": dry_run, "linked": [], "waiting": len(unopened), "next": "Nobody has opened a link yet."}
     if not links:
         return {"waiting": 0, "linked": [], "note": "No open links. Start one first."}
     p = provider()
-    done, waiting = [], 0
+    done, waiting = [], set(unopened)         # one request opened twice still waits once
     for ln in links:
         if dry_run and ln["feed_id"]:
             f = _feed(conn, b, ln["feed_id"])
@@ -282,9 +339,14 @@ def check_links(conn, firm_id, book_id, actor_id, *, dry_run: bool = False, via=
                      for r in _results(p, ln["link_token"])]
         else:
             found = _finish(conn, firm_id, b, actor_id, p, ln["id"], via)
-        waiting += found == []
+        if found == []:
+            waiting.add(ln["request_id"] or ln["id"])
+        elif found is None:
+            waiting.discard(ln["request_id"])     # being saved by another request
         done += found or []
-    return {"dry_run": dry_run, "linked": done, "waiting": waiting,
+    if not dry_run:
+        waiting -= {r[0] for r in conn.execute("select id from bank_link_request where id = any(%s) and finished_at is not null", (list(waiting),)).fetchall()}
+    return {"dry_run": dry_run, "linked": done, "waiting": len(waiting),
             "next": "Link each bank account to its ledger account (link_account), then sync." if any(not d.get("reconnected") for d in done) else
                     "Reconnected. Sync to bring in what was missed." if done else
                     "Nobody has finished a link yet." if waiting else ""}
@@ -326,6 +388,8 @@ def _finish(conn, firm_id, b, actor_id, p, link_id, via) -> list | None:
             done.append({"feed_id": feed_id, "institution": _institution(r)})
         if done:
             conn.execute("update bank_feed_link set finished_at = now(), feed_id = %s where id = %s", (feed_id, link_id))
+            conn.execute("update bank_link_request set finished_at = now() where finished_at is null "
+                         "and id = (select request_id from bank_feed_link where id = %s)", (link_id,))
         return done
 
 
@@ -381,10 +445,16 @@ def _back(conn, firm_id, b, actor_id, p, f, ends, via) -> dict:
         "and not external_id = any(%s) returning case when account_id is not null then trim(name || ' ' || coalesce(mask, '')) end",
         (feed_id, [a.get("account_id") for a in accounts])).fetchall() if r[0]]
     conn.execute("update bank_feed set status = 'active', last_error = null, access_ends_at = %s where id = %s", (ends, feed_id))
-    conn.execute("update bank_feed_link set finished_at = now() where feed_id = %s and finished_at is null", (feed_id,))
+    _close_links(conn, feed_id)
     audit.record(conn, firm_id, b["id"], actor_id, "reconnect_bank", "bank_feed", feed_id, before={"status": f["status"], "access_ends_at": f["access_ends_at"]},
                  after={"status": "active", "access_ends_at": ends, "accounts": len(accounts), "no_longer_shared": left_out}, via=via)
     return {"feed_id": feed_id, "institution": f["institution"], "reconnected": True, "no_longer_shared": left_out}
+
+
+def _close_links(conn, feed_id) -> None:
+    """Every link to reconnect this bank is done with."""
+    for t in ("bank_feed_link", "bank_link_request"):
+        conn.execute(f"update {t} set finished_at = now() where feed_id = %s and finished_at is null", (feed_id,))
 
 
 def _finish_unattended(conn, link) -> list | None:
@@ -549,7 +619,7 @@ def remove_feed(conn, firm_id, book_id, actor_id, feed, *, dry_run: bool = False
         return {"dry_run": True, "would": f"end the connection to {f['institution'] or 'the bank'}; {n} linked account(s) stop feeding"}
     conn.execute("update bank_feed set status = 'removed', removed_at = now(), token_enc = ''::bytea, cursor = null where id = %s", (f["id"],))
     conn.execute("update bank_feed_account set account_id = null where feed_id = %s", (f["id"],))
-    conn.execute("update bank_feed_link set finished_at = now() where feed_id = %s and finished_at is null", (f["id"],))
+    _close_links(conn, f["id"])
     audit.record(conn, firm_id, b["id"], actor_id, "remove_feed", "bank_feed", f["id"], before={"institution": f["institution"]}, via=via)
     try:
         provider().call("/item/remove", {"access_token": unseal(f["token_enc"])})
@@ -620,7 +690,7 @@ def _sync_one(conn, firm_id, b, actor_id, p, f, via) -> dict:
     conn.execute("update bank_feed set cursor = %s, status = 'active', last_error = null, last_sync_at = now(), access_ends_at = %s "
                  "where id = %s", (cursor, ends, f["id"]))
     if item is not None and _renewed(f, ends) and conn.execute(
-            "select 1 from bank_feed_link where feed_id = %s and finished_at is null and expires_at > now()", (f["id"],)).fetchone():
+            "select 1 from bank_feed_link where feed_id = %s and finished_at is null and expires_at > now() - interval '1 day'", (f["id"],)).fetchone():
         _back(conn, firm_id, b, actor_id, p, f, ends, via)       # reconnected early, and this sync saw it before the link was checked
     return {**out, "status": "active", "imported": imported, "not_linked": unlinked, "pending_skipped": pending,
             "before_start_date": early, "look_at": look_at}

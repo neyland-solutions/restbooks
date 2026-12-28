@@ -1,0 +1,172 @@
+"""The code page every hosted sign-in ends on (/mfa): enroll an authenticator app the first time, enter its code every
+time after. The rules and the database side are in ledger/mfa.py; auth.Hosted sends a session here until it is done.
+
+Plain forms, no script, like the emailed-code pages (auth.open_routes). These paths are open to the guard because a
+session without its code reaches nothing else; each one looks up the session itself. The posts must come from a page of
+this site (auth.Hosted checks the Origin of every write).
+
+    GET  /mfa           the code form (?recovery=1: for a recovery code), or the QR code when nothing is set up yet
+    POST /mfa/check     code, next
+    POST /mfa/enroll    code, next; answers with the recovery codes, shown this once
+    POST /mfa/leave     give up: the session ends and the sign-in page opens
+"""
+import html
+import logging
+import pathlib
+
+import segno
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.routing import Route
+
+from .. import db, mfa, signin
+from ..errors import CommandError
+from . import auth
+
+HERE = pathlib.Path(__file__).resolve().parent
+WRONG = "That code is not right. Codes change every 30 seconds and each works once: wait for the next one and try again."
+WRONG_RECOVERY = "That recovery code is not right, or it was used before."
+LOCKED = "Too many wrong codes. Wait an hour, then sign in again, or ask the firm's administrator."
+ENDED = "Too many wrong codes, so this sign-in has ended. Sign in again."
+UNREADABLE = "Your authenticator cannot be checked just now. Ask the firm's administrator."
+
+
+def routes(settings: "auth.Settings") -> list[Route]:
+    page = (HERE / "login_open.html").read_text(encoding="utf-8")
+    esc = lambda value: html.escape(value or "", quote=True)
+
+    def render(title: str, body: list[str], message: str = "", status: int = 200) -> HTMLResponse:
+        text = page
+        for name, value in {"title": esc(title), "message": esc(message), "message_hidden": "" if message else " hidden",
+                            "body": "\n    ".join(body)}.items():
+            text = text.replace("{{" + name + "}}", value)
+        return HTMLResponse(text, status, headers={"Cache-Control": "no-store"})
+
+    def go(url: str) -> RedirectResponse:
+        return RedirectResponse(url, 303, headers={"Cache-Control": "no-store"})
+
+    def leave_form() -> str:
+        return ('<form class="again" method="post" action="/mfa/leave"><button class="signin-link" type="submit">'
+                'Sign in as someone else</button></form>')
+
+    def code_input(label: str, recovery: bool = False) -> str:
+        kind = ('autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"' if recovery else
+                f'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{{mfa.DIGITS},{mfa.DIGITS + 2}}}" maxlength="{mfa.DIGITS + 2}"')
+        return f'<label for="code">{label}</label><input id="code" name="code" type="text" {kind} required autofocus>'
+
+    def code_page(target: str, message: str = "", recovery: bool = False, status: int = 200) -> HTMLResponse:
+        other = auth.mfa_url(target) if recovery else auth.mfa_url(target, recovery=1)
+        return render("Enter a recovery code" if recovery else "Enter your code", [
+            '<form class="code" method="post" action="/mfa/check">'
+            f'<input type="hidden" name="next" value="{esc(target)}">'
+            + ('<input type="hidden" name="recovery" value="1">' if recovery else "")
+            + code_input("Recovery code" if recovery else "6-digit code from your authenticator app", recovery)
+            + '<button class="btn btn-primary" type="submit">Continue</button></form>',
+            f'<p class="again"><a href="{esc(other)}">{"Use the authenticator app" if recovery else "Lost your phone? Use a recovery code"}</a></p>',
+            leave_form()], message, status)
+
+    def enroll_page(token: str, email: str, target: str, message: str = "", status: int = 200):
+        with db.pooled() as c:
+            secret = mfa.enrolling(c, token)
+        if secret is None:
+            return None
+        text = mfa.secret_text(secret)
+        qr = segno.make(mfa.uri(secret, email or "", settings.host), error="m").svg_inline(scale=5, border=4)
+        return render("Set up two-step sign-in", [
+            '<p>RestBooks asks for a code from an authenticator app at every sign-in. Google Authenticator, Microsoft Authenticator, '
+            '1Password and others all work.</p>',
+            '<ol class="mfa-steps"><li>In the app, add an account and scan this code.</li>',
+            f'<li class="mfa-qr" role="img" aria-label="QR code for your authenticator app">{qr}</li>',
+            '<li>Type the 6-digit code the app shows.</li></ol>',
+            f'<details class="mfa-key"><summary>Cannot scan it?</summary><p>Type this key into the app (time based, 6 digits):</p>'
+            f'<code>{" ".join(text[i:i + 4] for i in range(0, len(text), 4))}</code></details>',
+            '<form class="code" method="post" action="/mfa/enroll">'
+            f'<input type="hidden" name="next" value="{esc(target)}">' + code_input("6-digit code from the app")
+            + '<button class="btn btn-primary" type="submit">Turn on and continue</button></form>',
+            leave_form()], message, status)
+
+    def unreadable(e: CommandError) -> HTMLResponse:
+        logging.getLogger("ledger.mfa").error("an authenticator could not be checked: %s", e)
+        return render("Enter your code", [leave_form()], UNREADABLE, 503)
+
+    def ended(message: str) -> HTMLResponse:
+        answer = render("Sign in again", ['<a class="btn btn-primary" href="/login">Sign in</a>'], message, 429)
+        answer.delete_cookie(settings.cookie, **settings.cookie_flags())
+        return answer
+
+    def with_session(answer, session: str):
+        answer.set_cookie(settings.cookie, session, max_age=int(settings.session_hours * 3600), **settings.cookie_flags())
+        return answer
+
+    def show(request: Request, message: str = "", status: int = 200):
+        """Whatever this browser needs next: the sign-in page, the QR code, the code form, or where it was going."""
+        token = request.cookies.get(settings.cookie)
+        target = auth.safe_next(request.query_params.get("next"))
+        who = auth.signed_in_as(token, settings.idle_minutes)
+        if who is None:
+            return go(auth.login_url(target))
+        if who["mfa_at"] is not None:
+            return go(target)
+        try:
+            enrolling = enroll_page(token, who["email"], target, message, status)
+        except CommandError as e:
+            return unreadable(e)
+        return enrolling or code_page(target, message, bool(request.query_params.get("recovery")), status)
+
+    def check(request: Request, data: dict):
+        target, recovery = auth.safe_next(data.get("next")), bool(data.get("recovery"))
+        try:
+            with db.pooled() as c:
+                outcome, session = mfa.check(c, request.cookies.get(settings.cookie), data.get("code", "")[:40])
+        except CommandError as e:
+            return unreadable(e)
+        if outcome == "ok":
+            return with_session(go(target), session)
+        if outcome == "wrong":
+            return code_page(target, WRONG_RECOVERY if recovery else WRONG, recovery, 400)
+        if outcome == "locked":
+            return code_page(target, LOCKED, recovery, 429)
+        if outcome == "ended":
+            return ended(ENDED)
+        return go(auth.mfa_url(target))         # no session, or nothing set up: the page sorts it out
+
+    def enroll(request: Request, data: dict):
+        target, token = auth.safe_next(data.get("next")), request.cookies.get(settings.cookie)
+        try:
+            with db.pooled() as c:
+                outcome, session, codes = mfa.enroll(c, token, data.get("code", "")[:40])
+            if outcome == "wrong":
+                who = auth.signed_in_as(token, settings.idle_minutes)
+                return (who and enroll_page(token, who["email"], target, WRONG, 400)) or go(auth.mfa_url(target))
+        except CommandError as e:
+            return unreadable(e)
+        if outcome != "ok":
+            return go(auth.mfa_url(target))
+        return with_session(render("Save your recovery codes", [
+            '<p>Two-step sign-in is on. If you lose your phone, each of these codes signs you in once. They are shown only now: '
+            'print them or keep them in a password manager, not on the same phone.</p>',
+            '<ul class="mfa-codes">' + "".join(f"<li><code>{esc(code)}</code></li>" for code in codes) + "</ul>",
+            f'<a class="btn btn-primary" href="{esc(target)}">I saved them, continue</a>']), session)
+
+    def leave(request: Request):
+        with db.pooled() as c:
+            signin.close_session(c, request.cookies.get(settings.cookie))
+        answer = go("/login?signed_out=1")
+        answer.delete_cookie(settings.cookie, **settings.cookie_flags())
+        return answer
+
+    async def show_route(request: Request):
+        return await run_in_threadpool(show, request)
+
+    async def check_route(request: Request):
+        return await run_in_threadpool(check, request, await auth.read_form(request))
+
+    async def enroll_route(request: Request):
+        return await run_in_threadpool(enroll, request, await auth.read_form(request))
+
+    async def leave_route(request: Request):
+        return await run_in_threadpool(leave, request)
+
+    return [Route("/mfa", show_route, methods=["GET"]), Route("/mfa/check", check_route, methods=["POST"]),
+            Route("/mfa/enroll", enroll_route, methods=["POST"]), Route("/mfa/leave", leave_route, methods=["POST"])]

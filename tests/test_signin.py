@@ -8,6 +8,8 @@ and books only.
 """
 import base64
 import hashlib
+import os
+import re
 import time
 import uuid
 
@@ -18,7 +20,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from starlette.testclient import TestClient
 
-from ledger import commands as cmd, db, signin
+from ledger import commands as cmd, db, mfa, signin
 from ledger.__main__ import main
 from ledger.web import auth, neonauth
 from ledger.web.app import create_app, serve
@@ -135,11 +137,48 @@ def hand_in(s, token, browser=None, next="/", **headers):
     return (browser or s["browser"]).post("/auth/neon", json={"token": token, "next": next}, headers={"origin": SITE, **headers})
 
 
+def app_code(secret: bytes, steps: int = 0) -> str:
+    """What the app shows now, or so many 30 second steps from now."""
+    return mfa.code_at(secret, int(time.time()) // mfa.STEP_SECONDS + steps)
+
+
+def shown_secret(page) -> bytes:
+    """The key on the set-up page, as somebody who cannot scan the QR code reads it."""
+    text = re.search(r"<code>([A-Z2-7 ]+)</code>", page.text).group(1).replace(" ", "")
+    return base64.b32decode(text + "=" * (-len(text) % 8))
+
+
+def enter_code(browser, email, next="/", origin=SITE):
+    """The second step of any sign-in: set the authenticator up the first time, enter its code after that. A test signs
+    in faster than codes change, so the note of the last code taken is wiped first (test_mfa.py tests that note)."""
+    page = browser.get("/mfa")
+    assert page.status_code == 200, page.headers
+    first = "<svg" in page.text
+    if first:
+        secret = shown_secret(page)
+    else:
+        with db.pooled() as c:
+            who, sealed = c.execute("update actor_mfa m set last_step = 0 from actor a where a.id = m.actor_id and a.email = %s and a.kind = 'staff' "
+                                    "returning a.id, m.secret_enc", (email,)).fetchone()
+        secret = mfa._unseal(sealed, who)
+    r = browser.post("/mfa/enroll" if first else "/mfa/check", data={"code": app_code(secret), "next": next}, headers={"origin": origin})
+    assert r.status_code == (200 if first else 303), r.text
+    return r
+
+
+def _email_now(person) -> str:
+    """The staff member's email on file: some tests change it after the account was linked."""
+    with db.pooled() as c:
+        row = c.execute("select email from actor where id = %s", (person["staff"],)).fetchone() if person.get("staff") else None
+    return row[0] if row else person["user"]["email"]
+
+
 def sign_in(s, who="a", browser=None, **claims) -> dict:
-    """Sign a firm's staff member in. Returns the headers a write from that browser's page carries."""
+    """Sign a firm's staff member in, authenticator code included. Returns the headers a write from that browser's page carries."""
     browser = browser or s["browser"]
     r = hand_in(s, s["neon"].token(s[who]["user"], **claims), browser)
     assert r.status_code == 200, r.text
+    enter_code(browser, _email_now(s[who]))
     return {"origin": SITE, "x-ledger-token": browser.get("/api/session").json()["token"]}
 
 
@@ -159,7 +198,7 @@ def sessions(conn, firm) -> int:
 
 # ---- the settings: what starts, and what refuses to
 
-HOSTED = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": SITE}
+HOSTED = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": SITE, "LEDGER_MFA_KEY": os.environ["LEDGER_MFA_KEY"]}
 
 
 def test_local_mode_needs_no_settings():
@@ -177,7 +216,7 @@ def test_hosted_mode_from_the_environment():
     on_vercel = auth.Settings.from_env({**HOSTED, "VERCEL": "1", "LEDGER_SESSION_HOURS": "8", "LEDGER_SESSION_IDLE_MINUTES": "30"})
     assert on_vercel.serverless and (on_vercel.proxy_hops, on_vercel.session_hours, on_vercel.idle_minutes) == (1, 8, 30)
     # A trial on this machine: http is accepted for localhost, and the cookie drops the prefix https needs.
-    trial = auth.Settings.from_env({"LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": "http://localhost:8775"})
+    trial = auth.Settings.from_env({"LEDGER_MFA_KEY": HOSTED["LEDGER_MFA_KEY"], "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": "http://localhost:8775"})
     assert not trial.secure and trial.cookie == "ledger_session" and trial.host == "localhost:8775"
     assert db.pool_sizes(HOSTED) == (0, 5) and db.pool_idle(HOSTED) == 60 and db.pool_sizes({}) == (1, 5) and db.pool_idle({}) == 600
 
@@ -285,10 +324,15 @@ def test_sign_in_end_to_end(conn, site):
     b, a, neon = site["browser"], site["a"], site["neon"]
     token = neon.token(a["user"])
     r = hand_in(site, token, next="/#/reports")
-    assert r.status_code == 200 and r.json() == {"next": "/#/reports"} and r.headers["cache-control"] == "no-store"
+    assert r.status_code == 200 and r.json() == {"next": "/mfa?next=%2F%23%2Freports"} and r.headers["cache-control"] == "no-store"
     cookie = r.headers["set-cookie"]
     assert cookie.startswith("__Host-ledger_session=") and all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=43200"))
     assert "Domain" not in cookie
+    # Half a sign-in: the authenticator code comes next, and with it a new session token.
+    half = b.cookies.get("__Host-ledger_session")
+    assert b.get("/api/session").status_code == 401
+    enter_code(b, a["user"]["email"])
+    assert b.cookies.get("__Host-ledger_session") != half
     # The database holds the hash of the session token, never the token, and nothing of the Neon Auth token.
     value = b.cookies.get("__Host-ledger_session")
     stored = conn.execute("select token_hash, actor_id from staff_session where firm_id = %s", (a["firm"],)).fetchall()
@@ -607,14 +651,14 @@ def test_staff_command(conn, site, capsys):
     assert f"Dana Field: signs in as {new}, staff, active." in capsys.readouterr().out
     assert main(["staff", *firm]) == 0
     listed = capsys.readouterr().out
-    assert f"Dana Field: {new}, staff, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}, admin" in listed
+    assert f"Dana Field: {new}, staff, no authenticator yet, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}, admin" in listed
     row = audit_rows(conn, a["firm"], "staff.signin_set")[-1]
     assert (row["kind"], row["name"], row["via"], row["before"], row["after"]) == ("system", "cli", "cli", None, {"email": new, "active": True, "role": "staff", "sessions_ended": 0})
     # Refused: not an address, an address someone else signs in with (in any firm), a name that is not there, a firm that is not there.
     for args, says in ((["--name", "Dana Field", "--email", "not-an-address"], "is not an email address"),
                        (["--name", "Dana Field", "--email", site["b"]["email"]], "already the sign-in email of"),
                        (["--name", "Nobody Here", "--off"], "no staff member called"),
-                       (["--name", "Dana Field"], "Give --email, --off, --on, --reset-link or --role")):
+                       (["--name", "Dana Field"], "Give --email, --off, --on, --reset-link, --reset-mfa or --role")):
         assert main(["staff", *firm, *args]) == 1 and says in capsys.readouterr().out, args
     assert main(["staff", "--firm", "No Such Firm", "--name", "Dana Field", "--email", new]) == 1 and "no firm called" in capsys.readouterr().out
     # A changed address forgets the linked account and ends the person's sessions; so does turning them off.

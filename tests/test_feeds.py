@@ -70,10 +70,17 @@ def plaid(monkeypatch):
     return fake
 
 
+def opened(conn, books, feed=None):
+    """A bank link asked for and then opened, as a signed-in staff member does it: what the opening returned."""
+    firm, b, actor = books
+    asked = feeds.start_reconnect(conn, firm, b, actor, feed) if feed else feeds.start_link(conn, firm, b, actor)
+    return feeds.open_link(conn, firm, b, actor, asked["link_id"])
+
+
 def linked(conn, books, plaid):
     """A book with a finished link: one connection, two bank accounts, none linked to the ledger yet."""
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     plaid.sessions = [{"results": {"item_add_results": [{"public_token": "public-sandbox-1", "institution": {"name": "First Platypus Bank"},
                                                          "accounts": plaid.accounts}]}}]
     feeds.check_links(conn, firm, b, actor)
@@ -102,19 +109,62 @@ def test_without_keys_a_link_is_refused_and_names_what_is_missing(conn, books, m
     assert feeds.list_feeds(conn, firm, b)["set_up"] is False
 
 
-def test_a_hosted_link_is_saved_and_listed(conn, books, plaid):
+def test_a_link_reaches_plaid_only_when_it_is_opened(conn, books, plaid):
     firm, b, actor = books
-    out = feeds.start_link(conn, firm, b, actor)
+    asked = feeds.start_link(conn, firm, b, actor)
+    assert plaid.calls == [] and "url" not in asked and "plaid.example" not in str(asked)
+    listed = feeds.list_feeds(conn, firm, b)["open_links"]
+    assert [x["id"] for x in listed] == [asked["link_id"]] and not any("url" in x for x in listed)
+    assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1 and plaid.calls == []
+    assert feeds.open_link(conn, firm, b, actor, asked["link_id"], dry_run=True)["dry_run"] and plaid.calls == []
+    out = feeds.open_link(conn, firm, b, actor, asked["link_id"])
     assert out["url"] == "https://hosted.plaid.example/1"
     body = plaid.calls[0][1]
-    assert body["hosted_link"] == {"url_lifetime_seconds": 7 * 86400} and "webhook" not in body     # no public address here
+    assert body["hosted_link"] == {"url_lifetime_seconds": 30 * 60} and "webhook" not in body     # no public address here
     assert body["products"] == ["transactions"] and body["user"]["client_user_id"] == str(b)
-    assert [l["url"] for l in feeds.list_feeds(conn, firm, b)["open_links"]] == [out["url"]]
+    # Its address is handed to the person opening it and kept nowhere: not in the row, the trail or the list.
+    assert conn.execute("select url from bank_feed_link where book_id = %s", (b,)).fetchall() == [("",)]
+    trail = str(conn.execute("select array_agg(row_to_json(e)::text) from audit_event e where book_id = %s", (b,)).fetchone())
+    assert "open_bank_link" in trail and "plaid.example" not in trail and "link-sandbox" not in trail
+    assert "plaid.example" not in str(feeds.list_feeds(conn, firm, b))
+    # Opened again (the tab was closed): a new page, and still one link waiting.
+    assert feeds.open_link(conn, firm, b, actor, asked["link_id"])["url"] == "https://hosted.plaid.example/2"
+    assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
+
+
+def test_opening_a_link_that_was_finished_saves_the_bank_and_asks_for_no_other(conn, books, plaid):
+    firm, b, actor = books
+    asked = feeds.start_link(conn, firm, b, actor)["link_id"]
+    feeds.open_link(conn, firm, b, actor, asked)
+    finish(plaid)
+    made = plaid.n
+    again = feeds.open_link(conn, firm, b, actor, asked)
+    assert again["finished"] and len(again["linked"]) == 1 and "url" not in again and plaid.n == made
+    with pytest.raises(CommandError, match="already done with"):
+        feeds.open_link(conn, firm, b, actor, asked)
+    assert len(feeds.list_feeds(conn, firm, b)["feeds"]) == 1
+
+
+def test_a_link_is_not_opened_when_it_ran_out_or_is_another_books(conn, books, plaid):
+    from ledger import commands as cmd
+    firm, b, actor = books
+    asked = feeds.start_link(conn, firm, b, actor)["link_id"]
+    other = cmd.create_book(conn, firm, actor, "Other Made-up Book")
+    elsewhere = cmd.create_firm(conn, f"Elsewhere {uuid.uuid4().hex[:8]}")
+    stranger = cmd.add_actor(conn, elsewhere, "staff", "Stranger")
+    theirs = cmd.create_book(conn, elsewhere, stranger, "Their Made-up Book")
+    for f, bk, who, link in ((firm, other, actor, asked), (elsewhere, theirs, stranger, asked), (firm, b, actor, uuid.uuid4()), (firm, b, actor, "x")):
+        with pytest.raises(CommandError, match="no such bank link"):
+            feeds.open_link(conn, f, bk, who, link)
+    conn.execute("update bank_link_request set expires_at = now() - interval '1 second' where id = %s", (asked,))
+    with pytest.raises(CommandError, match="has run out"):
+        feeds.open_link(conn, firm, b, actor, asked)
+    assert plaid.calls == [] and feeds.list_feeds(conn, firm, b)["open_links"] == []
 
 
 def test_a_dry_run_check_never_spends_the_one_time_token(conn, books, plaid):
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
     plaid.sessions = [{"results": {"item_add_results": [{"public_token": "public-1", "accounts": plaid.accounts}]}}]
     out = feeds.check_links(conn, firm, b, actor, dry_run=True)
@@ -303,16 +353,16 @@ def traded(plaid):
 def test_plaid_is_told_where_to_report_only_when_the_site_is_public(conn, books, plaid, monkeypatch):
     firm, b, actor = books
     monkeypatch.setenv("LEDGER_BASE_URL", "https://books.made-up.invalid/")
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     assert plaid.calls[-1][1]["webhook"] == "https://books.made-up.invalid/plaid/webhook"
     monkeypatch.setenv("LEDGER_BASE_URL", "http://localhost:8080")
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     assert "webhook" not in plaid.calls[-1][1]
 
 
 def test_plaids_notice_saves_the_bank_once_and_nothing_in_it_is_believed(conn, books, plaid):
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     token = link_token(conn, b)
     asked = len(plaid.calls)
     for other in (notice("link-sandbox-unknown"), notice(token, webhook_code="EVENTS"), notice(None), notice(["x"]), notice("a\0b"), [], None):
@@ -333,7 +383,7 @@ def test_plaids_notice_saves_the_bank_once_and_nothing_in_it_is_believed(conn, b
 
 def test_a_notice_that_fails_at_plaid_is_wanted_again(conn, books, plaid):
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     finish(plaid)
     plaid.fail["/link/token/get"] = feeds.FeedError("Plaid could not be reached.")
     assert feeds.collect_notice(conn, notice(link_token(conn, b))) is False
@@ -345,7 +395,7 @@ def test_a_notice_that_fails_at_plaid_is_wanted_again(conn, books, plaid):
 def test_a_link_another_request_is_saving_is_left_to_it(conn, books, plaid):
     from ledger import db
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     finish(plaid)
     with db.connect() as other, other.transaction():
         other.execute("select 1 from bank_feed_link where book_id = %s for update", (b,))
@@ -356,7 +406,7 @@ def test_a_link_another_request_is_saving_is_left_to_it(conn, books, plaid):
 
 def test_a_link_finished_days_later_is_still_found_and_a_dead_one_holds_up_nothing(conn, books, plaid):
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     conn.execute("update bank_feed_link set created_at = now() - interval '6 days', expires_at = now() + interval '1 day' where book_id = %s", (b,))
     plaid.fail["/link/token/get"] = feeds.FeedError("ran out (INVALID_LINK_TOKEN)", "INVALID_LINK_TOKEN")
     assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
@@ -368,7 +418,7 @@ def test_a_link_finished_days_later_is_still_found_and_a_dead_one_holds_up_nothi
 def test_the_daily_pass_collects_a_finished_link_nobody_checked(conn, books, plaid):
     firm, b, actor = books
     conn.execute("update bank_feed_link set finished_at = now() where finished_at is null")     # left open by other tests
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     finish(plaid)
     assert feeds.sync_all(conn)["linked"] == 1
     assert len(feeds.list_feeds(conn, firm, b)["feeds"]) == 1
@@ -380,7 +430,7 @@ def test_the_hosted_site_takes_plaids_notice_without_a_session(conn, books, plai
     from ledger.web.app import create_app
     from test_signin import SITE, settings
     firm, b, actor = books
-    feeds.start_link(conn, firm, b, actor)
+    opened(conn, books)
     token = link_token(conn, b)
     db.close_pool()
     try:
@@ -424,18 +474,18 @@ def test_a_reconnect_keeps_the_connection_its_accounts_and_its_place(conn, books
     firm, b, actor = books
     feed = broken(conn, books, plaid)
     before = feeds.list_feeds(conn, firm, b)["feeds"][0]["accounts"]
-    out = feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     body = plaid.calls[-1][1]
     assert body["access_token"] == "access-sandbox-secret-token" and "products" not in body and "transactions" not in body
-    assert body["hosted_link"] == {"url_lifetime_seconds": 7 * 86400}
+    assert body["hosted_link"] == {"url_lifetime_seconds": 30 * 60}
     link = feeds.list_feeds(conn, firm, b)["open_links"][0]
-    assert link["url"] == out["url"] and link["feed_id"] == feed and link["reconnects"] == "First Platypus Bank"
+    assert "url" not in link and link["feed_id"] == feed and link["reconnects"] == "First Platypus Bank"
     assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1                      # nobody has opened it
     finish(plaid)
     assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1                      # Plaid says the bank still has the error
     assert feeds.list_feeds(conn, firm, b)["feeds"][0]["status"] == "needs_attention"
     repair(plaid)
-    feeds.start_reconnect(conn, firm, b, actor, feed)                                   # a second link nobody needs now
+    opened(conn, books, feed)                                   # a second link nobody needs now
     spent = len(traded(plaid))
     assert feeds.check_links(conn, firm, b, actor, dry_run=True)["linked"][0]["reconnects"] == feed
     done = feeds.check_links(conn, firm, b, actor)
@@ -456,7 +506,7 @@ def test_an_account_left_out_of_a_reconnect_is_named_and_marked_until_shared_aga
     feed = broken(conn, books, plaid)
     everything = plaid.accounts
     plaid.accounts = [a for a in everything if a["mask"] != "0000"]
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     repair(plaid)
     assert feeds.check_links(conn, firm, b, actor)["linked"][0]["no_longer_shared"] == ["Plaid Checking 0000"]
     marked = lambda: {a["mask"]: a["not_shared_since"] is not None for a in feeds.list_feeds(conn, firm, b)["feeds"][0]["accounts"]}  # noqa: E731
@@ -464,7 +514,7 @@ def test_an_account_left_out_of_a_reconnect_is_named_and_marked_until_shared_aga
     feeds.sync(conn, firm, b, actor)
     assert marked()["0000"] is True                     # a sync that works does not hide it
     plaid.accounts = everything
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     assert feeds.check_links(conn, firm, b, actor)["linked"][0]["no_longer_shared"] == []
     assert marked() == {"0000": False, "3333": False}
 
@@ -472,7 +522,7 @@ def test_an_account_left_out_of_a_reconnect_is_named_and_marked_until_shared_aga
 def test_a_password_only_reconnect_counts_though_plaid_shows_the_link_open_and_empty(conn, books, plaid):
     firm, b, actor = books
     feed = broken(conn, books, plaid)
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     repair(plaid)
     plaid.sessions = [{"started_at": "2026-12-23T10:00:00Z", "results": {"item_add_results": []}}]     # as Plaid's Sandbox answers
     assert feeds.check_links(conn, firm, b, actor)["linked"][0]["reconnected"]
@@ -483,7 +533,7 @@ def test_quitting_an_early_reconnect_of_a_working_bank_is_not_a_reconnect(conn, 
     firm, b, actor = books
     linked(conn, books, plaid)
     feed = feeds.list_feeds(conn, firm, b)["feeds"][0]["id"]
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     for session in ({"started_at": "2026-12-23T10:00:00Z"}, {"finished_at": "2026-12-23T10:01:00Z", "exit": {"error": None}}):
         plaid.sessions = [session]
         assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1
@@ -494,7 +544,7 @@ def test_quitting_an_early_reconnect_of_a_working_bank_is_not_a_reconnect(conn, 
 def test_plaids_notice_finishes_a_reconnect(conn, books, plaid):
     firm, b, actor = books
     feed = broken(conn, books, plaid)
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     token = conn.execute("select link_token from bank_feed_link where feed_id = %s and finished_at is null", (feed,)).fetchone()[0]
     assert feeds.collect_notice(conn, notice(token)) is False           # not there yet: send it again
     repair(plaid)
@@ -524,13 +574,13 @@ def test_a_reconnect_is_refused_for_another_book_a_removed_bank_or_one_plaid_for
     assert feeds.start_reconnect(conn, firm, b, actor, feed, dry_run=True)["dry_run"] and len(plaid.calls) == asked
     plaid.fail["/link/token/create"] = feeds.FeedError("gone (ITEM_NOT_FOUND)", "ITEM_NOT_FOUND")
     with pytest.raises(CommandError, match="Remove it and connect the bank again"):
-        feeds.start_reconnect(conn, firm, b, actor, feed)
+        opened(conn, books, feed)
     del plaid.fail["/link/token/create"]
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     feeds.remove_feed(conn, firm, b, actor, feed)
     assert feeds.list_feeds(conn, firm, b)["open_links"] == []          # its link goes with it
     with pytest.raises(CommandError, match="not one of this book"):
-        feeds.start_reconnect(conn, firm, b, actor, feed)
+        opened(conn, books, feed)
 
 
 # ---- a bank whose permission runs out
@@ -601,7 +651,7 @@ def test_an_early_reconnect_clears_the_warning_though_plaid_shows_the_link_empty
     feed = ending(conn, books, plaid, 5)["id"]
     everything = plaid.accounts
     feeds.link_account(conn, firm, b, actor, next(a["id"] for a in feeds.list_feeds(conn, firm, b)["feeds"][0]["accounts"] if a["mask"] == "0000"), "Checking")
-    feeds.start_reconnect(conn, firm, b, actor, feed)
+    opened(conn, books, feed)
     plaid.sessions = [{"started_at": "2026-12-28T10:00:00Z", "results": {"item_add_results": []}}]
     assert feeds.check_links(conn, firm, b, actor)["waiting"] == 1                  # opened, the date has not moved
     plaid.ends = in_days(365)
@@ -629,8 +679,10 @@ def test_the_screens_connect_link_and_sync_a_bank(conn, books, plaid):
 
     dry = client.post(f"{root}/link", json={}, headers=ok).json()           # dry run by default: Plaid is not asked
     assert dry["dry_run"] and not any(p == "/link/token/create" for p, _ in plaid.calls)
-    url = client.post(f"{root}/link", json={"dry_run": False}, headers=ok).json()["result"]["url"]
-    assert client.get(root).json()["open_links"][0]["url"] == url
+    link = client.post(f"{root}/link", json={"dry_run": False}, headers=ok).json()["result"]["link_id"]
+    assert client.get(root).json()["open_links"][0]["id"] == link and not any(p == "/link/token/create" for p, _ in plaid.calls)
+    assert client.post(f"{root}/links/{link}/open", json={"dry_run": False}).status_code == 403       # without the page's write token
+    assert client.post(f"{root}/links/{link}/open", json={"dry_run": False}, headers=ok).json()["result"]["url"].startswith("https://hosted.plaid.example/")
     plaid.sessions = [{"finished_at": "2026-12-23T10:00:00Z", "results": {"item_add_results": [{"public_token": "public-web", "accounts": plaid.accounts}]}}]
     assert client.post(f"{root}/check", json={"dry_run": False}, headers=ok).json()["result"]["linked"]
     fa = next(a for a in client.get(root).json()["feeds"][0]["accounts"] if a["mask"] == "0000")
@@ -648,8 +700,9 @@ def test_the_screens_connect_link_and_sync_a_bank(conn, books, plaid):
     assert client.get(root).json()["feeds"][0]["reconnect_soon"] is True
     assert [f["id"] for f in client.get(f"/api/books/{b}/dashboard").json()["banks_to_reconnect"]] == [feed]
     assert next(c for c in client.get("/api/firm/clients").json()["clients"] if c["id"] == str(b))["banks_to_reconnect"] == 1
-    again = client.post(f"{root}/{feed}/reconnect", json={"dry_run": False}, headers=ok).json()["result"]["url"]
-    assert client.get(root).json()["open_links"][0]["url"] == again
+    again = client.post(f"{root}/{feed}/reconnect", json={"dry_run": False}, headers=ok).json()["result"]["link_id"]
+    assert client.get(root).json()["open_links"][0]["id"] == again
+    assert client.post(f"{root}/links/{again}/open", json={"dry_run": False}, headers=ok).json()["result"]["url"]
     assert client.post(f"{root}/check", json={"dry_run": False}, headers=ok).json()["result"]["linked"][0]["reconnected"]
     assert client.post(f"{root}/{feed}/remove", json={}, headers=ok).json()["dry_run"]
     assert not any(p == "/item/remove" for p, _ in plaid.calls)

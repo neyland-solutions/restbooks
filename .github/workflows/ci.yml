@@ -41,12 +41,12 @@ jobs:
       - name: Fresh install with the one setup command
         run: scripts/setup.sh --firm "Made-up Bookkeeping" --name "Made-up Preparer" --email preparer@made-up.invalid
       - name: Sign in from outside
-        run: python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app"
+        run: python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app" --authenticator "$RUNNER_TEMP/authenticator.json"
       - name: Restart the app and check again
         run: |
           docker compose restart app
           docker compose up -d --wait
-          python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app"
+          python3 scripts/smoke.py --base http://localhost:8080 --email preparer@made-up.invalid --staff "Made-up Preparer" --logs "docker compose logs app" --authenticator "$RUNNER_TEMP/authenticator.json"
       - name: Running the setup again changes nothing
         run: scripts/setup.sh --firm "Made-up Bookkeeping" --name "Made-up Preparer" --email preparer@made-up.invalid
       - name: The app's log on failure

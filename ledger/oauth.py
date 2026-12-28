@@ -7,6 +7,8 @@ ledger/web/oauth_http.py; this module is the database side.
 
 - A token acts as one staff member in their own firm. Every write is recorded under that person's actor,
   via "connector: <client name>", so the audit trail reads "Pat via Claude".
+- Allowing one needs a session that entered an authenticator code (ledger/mfa.py), and holds for MFA_DAYS; then the
+  person allows it again. A grant from before that rule has no such moment on file, so it must be allowed again too.
 - It works only while the grant stands and the person is active. Turning someone off, or changing the email
   they sign in with (commands.set_staff_signin), revokes their grants, so their connectors stop at once.
 - Registering a client grants nothing. Clients are public (no secret); PKCE (S256) is required instead, and a
@@ -38,10 +40,12 @@ CLIENT_PREFIX = "rbk_"
 CODE_MINUTES = 5
 ACCESS_MINUTES = 60
 REFRESH_DAYS = 30
+MFA_DAYS = 90                       # how long a connector works before the person must allow it again, with a code
 MAX_REDIRECTS = 10
 MAX_URI_CHARS = 500
 MAX_NAME_CHARS = 100
 DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com")
+FRESH = f"(g.mfa_at is not null and g.mfa_at > now() - interval '{MFA_DAYS} days')"    # grant g is still covered by a code
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 REGISTER_LIMIT = 20                 # registrations one address may make in a window (signin.RATE_SECONDS)
 FAILED_LIMIT = 30                   # refused token requests one address may make in a window
@@ -133,14 +137,17 @@ def client(conn, client_id) -> dict | None:
 # ---- the yes, and the code it makes
 
 def allow(conn, staff: dict, cl: dict, redirect_uri: str, code_challenge: str, scope: str, resource) -> str:
-    """The signed-in staff member (actor_id, firm_id) said yes: make the code the client exchanges. One audit
+    """The signed-in staff member (actor_id, firm_id, mfa_at) said yes: make the code the client exchanges. One audit
     row, under that person. Returns the code, to go back to the client and nowhere else."""
+    if staff.get("mfa_at") is None:         # auth.Hosted lets nobody get here without one; this holds if that ever slips
+        raise CommandError("Enter the code from your authenticator app first.")
     code = CODE_PREFIX + secrets.token_urlsafe(32)
     with conn.transaction():
         conn.execute("delete from oauth_code where expires_at < now()")
-        conn.execute("insert into oauth_code (code_hash, client_id, firm_id, actor_id, redirect_uri, code_challenge, scope, resource, expires_at) "
-                     "values (%s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(mins => %s))",
-                     (_hash(code), cl["id"], staff["firm_id"], staff["actor_id"], redirect_uri, code_challenge, scope, resource, CODE_MINUTES))
+        conn.execute("insert into oauth_code (code_hash, client_id, firm_id, actor_id, redirect_uri, code_challenge, scope, resource, mfa_at, expires_at) "
+                     "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(mins => %s))",
+                     (_hash(code), cl["id"], staff["firm_id"], staff["actor_id"], redirect_uri, code_challenge, scope, resource,
+                      staff["mfa_at"], CODE_MINUTES))
         audit.record(conn, staff["firm_id"], None, staff["actor_id"], "connector.allowed", "oauth_client", None,
                      after={"client": cl["name"], "client_id": cl["id"], "returns_to": _host(redirect_uri)[1]}, via="web")
     return code
@@ -156,13 +163,13 @@ def _pair(conn, grant_id) -> dict:
 
 def exchange_code(conn, client_id, code, redirect_uri, verifier, resource) -> dict | None:
     """Tokens for a code, or None (invalid_grant): unknown, used, too old, for another client or address, a
-    wrong PKCE verifier, another resource, or a person no longer active. The code is used up either way."""
+    wrong PKCE verifier, another resource, a person no longer active, or a yes given without an authenticator code. The code is used up either way."""
     if not isinstance(code, str) or not code.startswith(CODE_PREFIX) or len(code) > 200:
         return None
     with conn.transaction():
         row = audit.one(conn, "delete from oauth_code where code_hash = %s returning client_id, firm_id, actor_id, redirect_uri, "
-                              "code_challenge, scope, resource, expires_at > now() as live", (_hash(code),))
-        if row is None or not row["live"] or row["client_id"] != client_id:
+                              "code_challenge, scope, resource, mfa_at, expires_at > now() as live", (_hash(code),))
+        if row is None or not row["live"] or row["client_id"] != client_id or row["mfa_at"] is None:
             return None
         if (redirect_uri or row["redirect_uri"]) != row["redirect_uri"] or not challenge_ok(verifier, row["code_challenge"]):
             return None
@@ -172,9 +179,9 @@ def exchange_code(conn, client_id, code, redirect_uri, verifier, resource) -> di
         if not audit.one(conn, "select 1 as ok from actor where id = %s and firm_id = %s and kind = 'staff' and active",
                          (row["actor_id"], row["firm_id"])):
             return None
-        grant = conn.execute("insert into oauth_grant (firm_id, actor_id, client_id, client_name, scope, resource) "
-                             "values (%s, %s, %s, %s, %s, %s) returning id",
-                             (row["firm_id"], row["actor_id"], client_id, cl["name"], row["scope"], row["resource"])).fetchone()[0]
+        grant = conn.execute("insert into oauth_grant (firm_id, actor_id, client_id, client_name, scope, resource, mfa_at) "
+                             "values (%s, %s, %s, %s, %s, %s, %s) returning id",
+                             (row["firm_id"], row["actor_id"], client_id, cl["name"], row["scope"], row["resource"], row["mfa_at"])).fetchone()[0]
         return _pair(conn, grant)
 
 
@@ -186,7 +193,7 @@ def refresh(conn, client_id, token) -> dict | None:
     with conn.transaction():
         row = audit.one(conn,
             "select t.token_hash, t.used_at is not null as spent, t.expires_at > now() as live, g.id as grant_id, g.client_id, "
-            "  g.revoked_at is null as standing, g.firm_id, g.actor_id, a.active and a.kind = 'staff' as active "
+            f"  g.revoked_at is null as standing, {FRESH} as fresh, g.firm_id, g.actor_id, a.active and a.kind = 'staff' as active "
             "from oauth_token t join oauth_grant g on g.id = t.grant_id join actor a on a.id = g.actor_id "
             "where t.token_hash = %s and t.kind = 'refresh' for update of t, g", (_hash(token),))
         if row is None or row["client_id"] != client_id:
@@ -195,7 +202,7 @@ def refresh(conn, client_id, token) -> dict | None:
             if row["standing"]:
                 _revoke(conn, row["grant_id"], row["firm_id"], row["actor_id"], None, "a spent refresh token was used again")
             return None
-        if not (row["live"] and row["standing"] and row["active"]):
+        if not (row["live"] and row["standing"] and row["fresh"] and row["active"]):
             return None
         conn.execute("update oauth_token set used_at = now() where token_hash = %s", (row["token_hash"],))
         conn.execute("delete from oauth_token where grant_id = %s and kind = 'access' and expires_at < now()", (row["grant_id"],))
@@ -206,11 +213,12 @@ def refresh(conn, client_id, token) -> dict | None:
 
 def authenticate(conn, token: str) -> dict | None:
     """The caller of /mcp for an access token: the staff member, their firm, and the client's name; None
-    when the token is unknown, expired, its grant revoked, or the person is no longer active."""
+    when the token is unknown, expired, its grant revoked or due to be allowed again (MFA_DAYS), or the
+    person is no longer active."""
     return audit.one(conn,
         "update oauth_grant g set last_used_at = now() from oauth_token t, actor a, firm f "
         "where t.token_hash = %s and t.kind = 'access' and t.expires_at > now() and t.grant_id = g.id and g.revoked_at is null "
-        "and a.id = g.actor_id and a.firm_id = g.firm_id and a.kind = 'staff' and a.active and f.id = g.firm_id "
+        f"and {FRESH} and a.id = g.actor_id and a.firm_id = g.firm_id and a.kind = 'staff' and a.active and f.id = g.firm_id "
         "returning g.id as grant_id, g.firm_id, g.actor_id, a.name, a.role, f.name as firm_name, g.client_name, g.resource",
         (_hash(token),))
 
@@ -245,9 +253,10 @@ def revoke_for_staff(conn, firm_id, staff_id, by_actor_id, why: str) -> int:
 
 
 def grants(conn, firm_id) -> list[dict]:
-    """A firm's connectors that stand: who allowed which client, when, and when it was last used."""
+    """A firm's connectors that stand: who allowed which client, when, when it was last used, and whether it must
+    be allowed again before it works (allow_again)."""
     return audit.rows(conn,
-        "select g.id, a.name as staff, g.client_name, g.created_at, g.last_used_at from oauth_grant g join actor a on a.id = g.actor_id "
+        f"select g.id, a.name as staff, g.client_name, g.created_at, g.last_used_at, not {FRESH} as allow_again from oauth_grant g join actor a on a.id = g.actor_id "
         "where g.firm_id = %s and g.revoked_at is null order by a.name, g.created_at", (firm_id,))
 
 

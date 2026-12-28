@@ -9,7 +9,8 @@ and audit rows hold reasons, never tokens.
 
 These tables (staff_session, signin_rate, signin_token_used) are access records, not ledger data, so they
 are written here and not in ledger/commands.py. What matters still leaves an audit row: a first sign-in
-linking an account, a session starting or ending, and a refused sign-in. Connections are autocommit, as
+linking an account, a session starting or ending, and a refused sign-in. A session opened here is only half a
+sign-in: it reaches nothing but the code page until its person enters a code from their authenticator (ledger/mfa.py). Connections are autocommit, as
 everywhere in the ledger: each function that writes more than one row opens its own transaction.
 """
 import hashlib
@@ -21,6 +22,7 @@ import psycopg
 from . import audit
 from . import commands as cmd
 
+PENDING_MINUTES = 30          # how long a session may wait for its authenticator code (long enough to install an app)
 TOUCH_SECONDS = 60            # last_seen_at is not rewritten more often than this
 STAFF = "a.id as actor_id, a.firm_id, a.name, a.email, a.role, f.name as firm_name"
 
@@ -266,7 +268,8 @@ def refused(conn, reason: str, rows=(), **detail) -> bool:
 
 def open_session(conn, staff: dict, hours: float, idle_minutes: float) -> str:
     """Start a session for a staff actor (id, firm_id) and return its token, which goes in the cookie and
-    nowhere else. Also clears out sessions that have run out."""
+    nowhere else. Also clears out sessions that have run out. The session still needs its code (mfa.check, mfa.enroll),
+    which replaces this token."""
     token = secrets.token_urlsafe(32)
     with conn.transaction():
         clean_up(conn, idle_minutes)
@@ -279,16 +282,19 @@ def open_session(conn, staff: dict, hours: float, idle_minutes: float) -> str:
 
 
 def lookup(conn, token: str, idle_minutes: float, touch: bool = True) -> dict | None:
-    """The active staff actor a session token belongs to (actor_id, firm_id, name, email, firm_name), or
-    None: unknown, signed out, past its end, idle too long, or the person is no longer active."""
+    """The active staff actor a session token belongs to (actor_id, firm_id, name, email, firm_name, mfa_at), or
+    None: unknown, signed out, past its end, idle too long, waiting for its code too long, or the person is no longer
+    active. mfa_at None: the person has not entered their authenticator code yet, and the caller must refuse them
+    everything but the code page."""
     if not token:
         return None
     row = audit.one(conn,
-        f"select {STAFF}, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
+        f"select {STAFF}, s.mfa_at, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
         "from staff_session s join actor a on a.id = s.actor_id and a.firm_id = s.firm_id join firm f on f.id = s.firm_id "
         "where s.token_hash = %s and a.active and a.kind = 'staff' and s.expires_at > now() "
-        "and s.last_seen_at > now() - make_interval(secs => %s)",
-        (TOUCH_SECONDS, _hash(token), idle_minutes * 60))
+        "and s.last_seen_at > now() - make_interval(secs => %s) "
+        "and (s.mfa_at is not null or s.created_at > now() - make_interval(mins => %s))",
+        (TOUCH_SECONDS, _hash(token), idle_minutes * 60, PENDING_MINUTES))
     if row is None:
         return None
     if row.pop("stale") and touch:
@@ -320,10 +326,12 @@ def end_sessions(conn, firm_id, by_actor_id, actor_id, why: str) -> int:
 
 
 def clean_up(conn, idle_minutes: float) -> int:
-    """Delete sessions nobody can use any more: past their end, idle too long, or of someone inactive."""
+    """Delete sessions nobody can use any more: past their end, idle too long, waiting for a code too
+    long, or of someone inactive."""
     return conn.execute(
         "delete from staff_session s where s.expires_at <= now() or s.last_seen_at <= now() - make_interval(secs => %s) "
-        "or not (select a.active from actor a where a.id = s.actor_id)", (idle_minutes * 60,)).rowcount
+        "or (s.mfa_at is null and s.created_at <= now() - make_interval(mins => %s)) "
+        "or not (select a.active from actor a where a.id = s.actor_id)", (idle_minutes * 60, PENDING_MINUTES)).rowcount
 
 
 def sweep(conn, idle_minutes: float) -> dict:
@@ -338,9 +346,11 @@ def sweep(conn, idle_minutes: float) -> dict:
 
 
 def staff_list(conn, firm_id, idle_minutes: float = 60) -> list[dict]:
-    """Each staff actor of a firm: sign-in email, role (admin or staff), whether an account is linked, and open sessions."""
+    """Each staff actor of a firm: sign-in email, role (admin or staff), whether an account is linked, whether they have an
+    authenticator set up (mfa), and open sessions."""
     return audit.rows(conn,
         "select a.id, a.name, a.email, a.active, a.role, a.signin_subject is not null as linked, "
-        "  (select count(*) from staff_session s where s.actor_id = a.id and s.expires_at > now() "
+        "  exists (select 1 from actor_mfa m where m.actor_id = a.id) as mfa, "
+        "  (select count(*) from staff_session s where s.actor_id = a.id and s.mfa_at is not null and s.expires_at > now() "
         "     and s.last_seen_at > now() - make_interval(secs => %s)) as sessions "
         "from actor a where a.firm_id = %s and a.kind = 'staff' order by a.name", (idle_minutes * 60, firm_id))

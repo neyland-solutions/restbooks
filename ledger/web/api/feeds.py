@@ -1,16 +1,20 @@
 """Bank feeds (Plaid) on the Banking page: connect a bank, link its accounts to ledger accounts, sync, remove.
 
 Every call here goes to ledger/feeds.py as the feed tools in ledger/server.py do. Writes have a dry run (the
-default); for the ones that reach Plaid itself (a link, finishing links, removing a connection) the dry run
+default); for the ones that reach Plaid itself (opening a link, finishing links, removing a connection) the dry run
 asks Plaid for nothing, so nothing outside the database changes either.
 
+Opening a link is the only way to a Plaid address. On the hosted site it takes a session that has entered its
+authenticator code, as every route here does (auth.Hosted); the agent tools get the request, not the address.
+
     GET  /bank/feeds                          feeds.list_feeds
-    POST /bank/feeds/link                     a hosted link to open or send to the client (feeds.start_link)
+    POST /bank/feeds/link                     ask for a bank to be connected (feeds.start_link)
+    POST /bank/feeds/links/{id}/open          the Plaid page for that, made now for this person (feeds.open_link)
     POST /bank/feeds/check                    finish links the person completed (feeds.check_links)
     POST /bank/feeds/accounts/{fa}/link       account, start_date (feeds.link_account)
     POST /bank/feeds/accounts/{fa}/unlink     (feeds.unlink_account)
     POST /bank/feeds/sync                     feed? (feeds.sync)
-    POST /bank/feeds/{feed}/reconnect         a hosted link to log the bank in again (feeds.start_reconnect)
+    POST /bank/feeds/{feed}/reconnect         ask for the bank to be logged in again (feeds.start_reconnect)
     POST /bank/feeds/{feed}/remove            (feeds.remove_feed)
 """
 from ..core import get, post
@@ -34,6 +38,11 @@ def list_feeds(c):
 @post(routes, "/api/books/{book}/bank/feeds/link")
 def start_link(c):
     return _direct(c, feeds.start_link)
+
+
+@post(routes, "/api/books/{book}/bank/feeds/links/{id}/open")
+def open_link(c):
+    return _direct(c, feeds.open_link, c.path["id"])
 
 
 @post(routes, "/api/books/{book}/bank/feeds/check")

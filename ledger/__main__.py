@@ -14,8 +14,10 @@ For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL wh
     python -m ledger staff --firm "<firm name>" --name "<person>" --email <address>     add a staff member, or set their sign-in email
     python -m ledger staff --firm "<firm name>" --name "<person>" --off                 turn a staff member off (--on: back on)
     python -m ledger staff --firm "<firm name>" --name "<person>" --reset-link          forget the account linked at their first sign-in
+    python -m ledger staff --firm "<firm name>" --name "<person>" --reset-mfa           lost phone and recovery codes: they set up a new authenticator
     python -m ledger staff --firm "<firm name>" --name "<person>" --role admin          make them an admin (--role staff: not)
     python -m ledger staff --firm "<firm name>"                                         list staff and their sign-in emails
+    python -m ledger mfa-key                                   print a new LEDGER_MFA_KEY to keep with the other secrets
     python -m ledger agent create --firm "<firm name>" --name <agent> [--token-file <new file>]
                                                               make an agent for /mcp; its token is shown once, or written to the file
     python -m ledger agent list --firm "<firm name>"
@@ -88,7 +90,7 @@ def _token_file(given: str):
 def _hosting(a, conn) -> int:
     """staff, agent and upkeep. Prints names, emails of staff and counts; a token only when it is made, once,
     and not at all with --token-file."""
-    from . import agents, signin, upkeep
+    from . import agents, mfa, signin, upkeep
     if a.cmd == "upkeep":
         done = upkeep.run(conn)
         print("Another pass is running." if done is None else ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in done.items()))
@@ -97,8 +99,15 @@ def _hosting(a, conn) -> int:
     cli = cmd.add_actor(conn, firm_id, "system", "cli")
     if a.cmd == "staff":
         if a.name:
-            if not (a.email or a.off or a.on or a.reset_link or a.role):
-                raise CommandError("Give --email, --off, --on, --reset-link or --role.")
+            if not (a.email or a.off or a.on or a.reset_link or a.role or a.reset_mfa):
+                raise CommandError("Give --email, --off, --on, --reset-link, --reset-mfa or --role.")
+            if a.reset_mfa:
+                if a.email or a.off or a.on or a.reset_link or a.role:
+                    raise CommandError("Give --reset-mfa on its own.")
+                done = mfa.reset(conn, firm_id, cli, a.name, via="cli")
+                print(f"{done['name']}: authenticator reset. They set up a new one at their next sign-in. "
+                      f"{done['sessions_ended']} session(s) and {done['connectors_ended']} connector(s) ended.")
+                return 0
             row = cmd.set_staff_signin(conn, firm_id, cli, a.name, email=a.email, active=False if a.off else True if a.on else None,
                                        reset_link=a.reset_link, role=a.role, via="cli")
             print(f"{row['name']}: signs in as {row['email'] or '(no email)'}, {row['role']}, {'active' if row['active'] else 'turned off'}."
@@ -106,7 +115,7 @@ def _hosting(a, conn) -> int:
             return 0
         for s in signin.staff_list(conn, firm_id):
             print(f"{s['name']}: {s['email'] or '(no sign-in email)'}, {s['role']}{'' if s['active'] else ', turned off'}"
-                  f"{', account linked' if s['linked'] else ''}, {s['sessions']} open session(s)")
+                  f"{', account linked' if s['linked'] else ''}, {'authenticator set up' if s['mfa'] else 'no authenticator yet'}, {s['sessions']} open session(s)")
         return 0
     if a.action == "create":
         held = _token_file(a.token_file) if a.token_file else None
@@ -302,12 +311,14 @@ def main(argv):
     turn.add_argument("--off", action="store_true", help="turn the staff member off: their sessions end and they cannot sign in")
     turn.add_argument("--on", action="store_true", help="turn them back on")
     p.add_argument("--reset-link", action="store_true", help="forget the account linked at their first sign-in (their sessions end; the next sign-in links afresh)")
+    p.add_argument("--reset-mfa", action="store_true", help="forget their authenticator and recovery codes: sessions and connectors end, and they set up a new one")
     p.add_argument("--role", choices=("admin", "staff"), help="admin: may see and change the firm's users; staff: may not")
     p = sub.add_parser("agent", help="agents that may use /mcp on the hosted app")
     p.add_argument("action", choices=("create", "list", "revoke"))
     p.add_argument("--firm", required=True)
     p.add_argument("--name", help="the agent's name (create, revoke)")
     p.add_argument("--token-file", metavar="PATH", help="create: write the token to this new file, readable by you only, and print the path, not the token")
+    sub.add_parser("mfa-key", help="print a new LEDGER_MFA_KEY (encrypts authenticator secrets) to keep with the other secrets")
     sub.add_parser("upkeep")
     p = sub.add_parser("feeds", help="bank feeds (Plaid)")
     p.add_argument("action", choices=("new-key", "links", "sync"),
@@ -335,6 +346,10 @@ def main(argv):
     if a.cmd == "feeds" and a.action == "new-key":
         from . import feeds
         print(feeds.new_key())
+        return 0
+    if a.cmd == "mfa-key":
+        from . import mfa
+        print(mfa.new_key())
         return 0
     conn = db.connect()
     if a.cmd in ("staff", "agent", "upkeep"):

@@ -17,7 +17,8 @@ from ledger.web.app import HEADERS, create_app
 from test_signin import AUTH_URL, CRON, SITE, settings
 
 ROOT = db.ROOT
-HOSTED = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": SITE}
+HOSTED = {"LEDGER_DATABASE_URL": "postgresql://made-up-host.invalid/none", "LEDGER_NEON_AUTH_URL": AUTH_URL, "LEDGER_BASE_URL": SITE,
+          "LEDGER_MFA_KEY": os.environ["LEDGER_MFA_KEY"]}
 # Installed for development only. The web app must start without any of them.
 LOCAL_ONLY = ("openpyxl", "pgserver", "pytest", "uvicorn")
 # Parts of ledger that stay on the owner's machine and are left out of the bundle (vercel.json, .vercelignore).

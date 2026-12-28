@@ -4,7 +4,7 @@
 #   scripts/setup.sh --firm "My Bookkeeping" --name "Your Name" --email you@example.com
 #
 # Needs Docker with Compose. Makes .env from .env.example the first time, with a random database password
-# (it never prints it), builds and starts Postgres and the app, waits until both are healthy, then makes
+# and a random key for authenticator secrets (it never prints them), builds and starts Postgres and the app, waits until both are healthy, then makes
 # the firm and its first staff member. Safe to run again: nothing is made twice.
 set -eu
 cd "$(dirname "$0")/.."
@@ -33,6 +33,13 @@ if [ ! -f "$settings" ]; then
   chmod 600 "$settings"
   echo "Made $settings with a random database password. Keep it; never commit it."
 fi
+# The key every sign-in's authenticator secret is encrypted with. Added once, also to a settings file from before it.
+if ! grep -q '^LEDGER_MFA_KEY=.' "$settings"; then
+  key=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+  kept=$(grep -v '^LEDGER_MFA_KEY=' "$settings")
+  printf '%s\nLEDGER_MFA_KEY=%s\n' "$kept" "$key" > "$settings"
+  echo "Added a key for authenticator secrets to $settings. Keep a copy safe, apart from the database backups."
+fi
 
 docker compose up -d --build --wait
 docker compose exec -T app python -m ledger setup --firm "$firm" --name "$name" --email "$email"
@@ -43,3 +50,4 @@ echo "Ready: ${url:-http://localhost:8080}"
 if grep -q '^LEDGER_EMAIL_CODES_TO_LOG=1' "$settings"; then
   echo "Sign in with $email. The code is in the app's log:  docker compose logs app | grep 'Sign-in code'"
 fi
+echo "The first sign-in then sets up an authenticator app on your phone; every sign-in asks for its code."

@@ -1,7 +1,7 @@
 """The firm's team: who may sign in to the hosted app, and who is an admin (the staff_members and set_staff_signin
 tools, and python -m ledger staff). Firm-wide, not per book. Admins only: anyone else is refused (403)."""
 from ..core import get, post
-from ... import commands as cmd, signin
+from ... import commands as cmd, mfa, signin
 from ...errors import CommandError
 
 routes = []
@@ -9,7 +9,8 @@ routes = []
 
 @get(routes, "/api/firm/staff")
 def staff_members(c):
-    """Every staff member: name, sign-in email, role, active, linked (has signed in), open sessions. `me` marks the
+    """Every staff member: name, sign-in email, role, active, linked (has signed in), mfa (has an authenticator set up),
+    open sessions. `me` marks the
     person this screen acts as."""
     c.need_admin()
     return [{**s, "me": s["name"] == c.staff} for s in signin.staff_list(c.conn, c.firm_id)]
@@ -39,6 +40,18 @@ def set_staff(c):
             raise CommandError("You cannot turn off, re-email, reset or change the role of your own sign-in from here. "
                                "Ask another admin to do it.")
     return c.firm_write(cmd.set_staff_signin, name, email=email, active=active, reset_link=reset_link, role=role)
+
+
+@post(routes, "/api/firm/staff/reset-mfa")
+def reset_mfa(c):
+    """Forget the authenticator and recovery codes of someone who lost them ({"name"}). Their sessions and connectors end,
+    and they set up a new one at their next sign-in. Dry run unless dry_run is false. Not for oneself: another admin, or
+    the command line, can. There is no agent tool for this, on purpose: it takes a person who has entered a code."""
+    c.need_admin()
+    name = c.need("name")
+    if c.site.hosted and name == c.staff:
+        raise CommandError("You cannot reset your own authenticator from here. Ask another admin to do it.")
+    return c.firm_write(mfa.reset, name)
 
 
 def _email_of(c, name) -> str | None:

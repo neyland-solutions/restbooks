@@ -157,10 +157,10 @@ def remove(conn, who, p, feed_id, token):
 def run_api(conn, who, state):
     p = TestBank.from_env()
     feeds._provider = lambda: p
-    link = feeds.start_link(conn, *who)
+    link = feeds.open_link(conn, *who, feeds.start_link(conn, *who)["link_id"])
     check("Plaid makes a hosted link", link["url"].startswith("https://"))
-    days = (link["expires_at"] - datetime.now(timezone.utc)).total_seconds() / 86400
-    check(f"Plaid keeps it open {feeds.LINK_DAYS} days", abs(days - feeds.LINK_DAYS) < 0.1, f"{days:.1f} days")
+    minutes = (link["expires_at"] - datetime.now(timezone.utc)).total_seconds() / 60
+    check(f"Plaid keeps it open {feeds.OPEN_MINUTES} minutes", abs(minutes - feeds.OPEN_MINUTES) < 2, f"{minutes:.1f} minutes")
     done = feeds.check_links(conn, *who)["linked"]
     if not check("a finished link becomes a bank connection", len(done) == 1):
         return
@@ -205,7 +205,7 @@ def wait_for(conn, who, minutes):
 def run_link(conn, who, state, minutes):
     p = feeds.Plaid.from_env()
     feeds._provider = lambda: p
-    print(f"Open this, choose {BANK} (not the OAuth one), sign in as user_good / pass_good:\n\n{feeds.start_link(conn, *who)['url']}\n", flush=True)
+    print(f"Open this, choose {BANK} (not the OAuth one), sign in as user_good / pass_good:\n\n{feeds.open_link(conn, *who, feeds.start_link(conn, *who)['link_id'])['url']}\n", flush=True)
     done = wait_for(conn, who, minutes)
     if not check("the finished link is found and becomes a bank connection", bool(done)):
         return
@@ -218,7 +218,7 @@ def run_link(conn, who, state, minutes):
     fed = conn.execute("select external_id, account_id from bank_feed_account order by external_id").fetchall()
     p.call("/sandbox/item/reset_login", {"access_token": token})
     check("a bank that wants a new login is marked needs_attention", sync(conn, who)[0]["status"] == "needs_attention")
-    print(f"\nNow reconnect it: open this and sign in the same way, sharing every account:\n\n{feeds.start_reconnect(conn, *who, feed_id)['url']}\n", flush=True)
+    print(f"\nNow reconnect it: open this and sign in the same way, sharing every account:\n\n{feeds.open_link(conn, *who, feeds.start_reconnect(conn, *who, feed_id)['link_id'])['url']}\n", flush=True)
     done = wait_for(conn, who, minutes)
     if check("the finished reconnect is found", bool(done) and done[0].get("reconnected") and done[0]["feed_id"] == feed_id):
         check("every linked account is still shared", done[0]["no_longer_shared"] == [], str(done[0]["no_longer_shared"]))
