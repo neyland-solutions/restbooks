@@ -266,20 +266,12 @@ def _statement(conn, firm_id, book_id, month, by_class, by_provider, split_overh
     start, end = _month(month)
     ystart = reports.fy_start(b["fiscal_year_start_month"], end)
     bs = reports.balance_sheet(conn, firm_id, b["id"], end)
-    month_pl = reports.profit_loss(conn, firm_id, b["id"], start, end)
-    ytd = reports.profit_loss(conn, firm_id, b["id"], ystart, end)
+    pl = reports._statement_pl(conn, b["id"], start, ystart, end)
     if not bs["balanced"]:
         raise CommandError(f"The balance sheet at {end} does not balance; nothing was built.")
-    if bs["net_income_cents"] != ytd["totals"]["Net Income"][-1]:
+    if bs["net_income_cents"] != pl["totals"]["Net Income"][-1]:
         raise CommandError(f"The balance sheet's net income ({_money(bs['net_income_cents'])}) is not the P&L's year to date "
-                           f"({_money(ytd['totals']['Net Income'][-1])}); nothing was built.")
-    # month and year to date side by side, accounts from either
-    pl = {"sections": {}, "totals": {}}
-    for sec, rows in ytd["sections"].items():
-        m = {r["account_id"]: r["cents"][-1] for r in month_pl["sections"][sec]}
-        pl["sections"][sec] = [{"account": r["account"], "cents": [m.get(r["account_id"], 0), r["cents"][-1]]} for r in rows]
-    for k in ytd["totals"]:
-        pl["totals"][k] = [month_pl["totals"][k][-1], ytd["totals"][k][-1]]
+                           f"({_money(pl['totals']['Net Income'][-1])}); nothing was built.")
     firm = conn.execute("select name from firm where id = %s", (firm_id,)).fetchone()[0]
     cls = reports.profit_loss(conn, firm_id, b["id"], ystart, end, by="class") if by_class else None
     providers = []

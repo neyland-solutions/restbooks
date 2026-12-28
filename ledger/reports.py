@@ -157,8 +157,20 @@ def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_
     total = _sums(conn, b["id"], start, end, class_id, "PL")
     labels = [c[0] for c in cols] + ["Total"]
     data = [c[1] for c in cols] + [total]
+    return {"book": b["name"], "start": start, "end": end, "columns": labels, **_pl_columns(conn, b["id"], data)}
+
+
+def _statement_pl(conn, book_id, month_start, year_start, end):
+    """Month and fiscal year to date in the statement package's read snapshot."""
+    month = _sums(conn, book_id, month_start, end, statement="PL")
+    ytd = month if month_start == year_start else _sums(conn, book_id, year_start, end, statement="PL")
+    return _pl_columns(conn, book_id, [month, ytd])
+
+
+def _pl_columns(conn, book_id, data):
+    """Keep an account if any displayed column has a balance, then total those same rows."""
     sections = {"Income": [], "Cost of Goods Sold": [], "Expense": [], "Other Income": [], "Other Expense": []}
-    for a in _accounts(conn, b["id"]):
+    for a in _accounts(conn, book_id):
         if a["statement"] != "PL":
             continue
         sign = -1 if a["classification"] == "Revenue" else 1
@@ -167,15 +179,14 @@ def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_
             sections[a["type"]].append({"account_id": a["id"], "account": a["full_name"], "number": a["number"],
                                         "tax_line": a["tax_line"], "cents": vals})
     def tot(sec):
-        return [sum(r["cents"][i] for r in sections[sec]) for i in range(len(labels))]
+        return [sum(r["cents"][i] for r in sections[sec]) for i in range(len(data))]
     income, cogs, exp, oi, oe = (tot(s) for s in sections)
-    gross = [income[i] - cogs[i] for i in range(len(labels))]
-    operating = [gross[i] - exp[i] for i in range(len(labels))]
-    net = [operating[i] + oi[i] - oe[i] for i in range(len(labels))]
-    return {"book": b["name"], "start": start, "end": end, "columns": labels, "sections": sections,
+    gross = [income[i] - cogs[i] for i in range(len(data))]
+    operating = [gross[i] - exp[i] for i in range(len(data))]
+    net = [operating[i] + oi[i] - oe[i] for i in range(len(data))]
+    return {"sections": sections,
             "totals": {"Income": income, "Cost of Goods Sold": cogs, "Gross Profit": gross, "Expense": exp,
                        "Net Operating Income": operating, "Other Income": oi, "Other Expense": oe, "Net Income": net}}
-
 
 
 @consistent_read
