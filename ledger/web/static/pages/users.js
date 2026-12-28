@@ -166,7 +166,7 @@ export async function render(el, ctx) {
         { key: 'email', label: 'Email', render: (s) => s.email || '--' },
         { key: 'status', label: 'Status', width: '14%', value: statusOf, render: (s) => h('span', { title: statusHint(s) }, statusOf(s)) },
         { key: 'mfa', label: 'Two-step sign-in', width: '14%', value: (s) => (s.mfa ? 'On' : 'Off'),
-          render: (s) => h('span', { title: s.mfa ? 'Each sign-in asks for a code from their authenticator app' : everyone ? 'Sets up an authenticator app at the next sign-in' : 'They can turn it on from their account menu' }, s.mfa ? 'On' : 'Off') },
+          render: (s) => h('span', { title: s.mfa ? 'Signs in with a code from their authenticator app, except on computers they had remembered' : everyone ? 'Sets up an authenticator app at the next sign-in' : 'They can turn it on from their account menu' }, s.mfa ? 'On' : 'Off') },
         { key: 'role', label: 'Role', width: '14%', value: (s) => ROLE[s.role] || s.role, render: (s) => h('span', { title: roleHint(s.role) }, ROLE[s.role] || s.role) },
         { key: 'action', label: 'Action', align: 'right', width: '160px', sortable: false, render: (s) => {
           const caret = h('button', { type: 'button', class: 'mu-caret', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `More for ${s.name}`,

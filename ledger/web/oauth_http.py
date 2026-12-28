@@ -165,6 +165,10 @@ def routes(settings: auth.Settings) -> list[Route]:
             text = text.replace("{{" + name + "}}", html.escape(value, quote=True))
         return HTMLResponse(text, 200 if request_q is not None else 400, NO_STORE)
 
+    def _owes_code(who: dict) -> bool:
+        """A session on a remembered computer entered no code, and allowing a connector takes one (oauth.allow)."""
+        return who["mfa_at"] is None and signin.owes_code(who["conn"], who["actor_id"])
+
     def _authorize(who: dict, q: dict):
         cl, uri, scope, problem = _check(who["conn"], q)
         if problem and (cl is None or uri is None):
@@ -172,6 +176,8 @@ def routes(settings: auth.Settings) -> list[Route]:
         if problem:
             return Response(status_code=303, headers={"Location": _with_query(uri, {"error": problem[0], "error_description": problem[1],
                                                                                     "state": q.get("state")}), **NO_STORE})
+        if _owes_code(who):
+            return Response(status_code=303, headers={"Location": auth.mfa_url("/oauth/authorize?" + urlencode(q)), **NO_STORE})
         keep = {k: q.get(k) for k in ("client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource",
                                       "response_type")}
         keep["redirect_uri"] = uri
@@ -193,6 +199,8 @@ def routes(settings: auth.Settings) -> list[Route]:
         if not yes:
             return _json({"redirect": _with_query(uri, {"error": "access_denied", "error_description": "The person said no.",
                                                         "state": q.get("state")})})
+        if _owes_code(who):
+            return _json({"error": "Enter the code from your authenticator app first. Reload the page."}, 403)
         resource_given = (q.get("resource") or "").rstrip("/") or None
         code = oauth.allow(who["conn"], {"actor_id": who["actor_id"], "firm_id": who["firm_id"], "mfa_at": who["mfa_at"]}, cl, uri, q["code_challenge"], scope,
                            resource_given)

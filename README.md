@@ -374,7 +374,7 @@ production). Their sessions end and their next sign-in links afresh.
 A six-digit code from an authenticator app (TOTP) after signing in, whichever way that began: Google, an emailed code or
 OpenID Connect. RestBooks does not take a provider's word for a second factor, because none of them reliably says
 whether one was used (`ledger/mfa.py`, `ledger/web/mfa_http.py`). Each person turns it on or off in the account menu.
-Once on, every sign-in of theirs asks for a code.
+Once on, every sign-in of theirs asks for a code, except on a computer they chose to have remembered.
 
 Who needs one beyond that is a setting of the firm, on **Firm settings** (an admin who has two-step sign-in on) or
 with `staff --two-step`:
@@ -393,6 +393,10 @@ A change takes effect at once, for sessions already open too. No agent or connec
 - Turning it on shows a QR code to scan and asks for the first code. Turning it off takes one more code.
 - Whoever gets into a person's mailbox, Google account or open session before that person has set up an authenticator
   could set up their own. Manage users shows who has one; have people who connect banks set theirs up early.
+- **Remember this computer** on the code page: that browser is not asked again for 90 days (`mfa.REMEMBER_DAYS`), counted
+  from the code; signing in there still takes Google, the emailed code or OpenID Connect. Connecting a bank (unless the setting is
+  `optional`), allowing a connector and changing the setting above ask for a new code even so. Turning two-step sign-in off, a reset, a
+  changed sign-in email or turning the person off forgets all of that person's computers. Lost a computer: reset the authenticator.
 - A code works once. Five wrong ones end the sign-in; ten in an hour lock that person out until the hour is over.
 - Lost phone: another admin uses **Reset authenticator** on Manage users, or
   `staff --reset-mfa` on the command line. That ends the person's sessions and connectors, and it is off for

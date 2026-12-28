@@ -16,6 +16,9 @@ body.signin h1 { margin-bottom: 6px; }
 #neon-signin form.code label, #open-signin form.code label { font-size: 13px; font-weight: 600; }
 #neon-signin form.code input, #open-signin form.code input { height: 36px; width: 100%; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: #fff; }
 #neon-signin form.code input:focus, #open-signin form.code input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(53, 87, 214, .16); }
+#open-signin form.code label.remember { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; margin: 6px 0; cursor: pointer; }
+#open-signin form.code label.remember input { width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+#open-signin .remember .hint { display: block; color: var(--muted); }
 #neon-code, #open-signin #code { letter-spacing: .2em; }
 #neon-code-back { border: 0; background: none; padding: 4px 0 0; color: var(--brand); align-self: center; font-size: 13px; cursor: pointer; }
 #neon-status { margin-top: 14px; font-size: 13px; color: var(--text); }

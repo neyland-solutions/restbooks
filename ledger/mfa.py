@@ -17,6 +17,10 @@ An admin changes it on Firm settings, in a session that entered a code, or from 
 - To turn it on, the person scans a QR code and enters a code to show it worked. The secret belongs to that browser's
   session until it is confirmed.
 - A right code gives the session a new token, so a cookie seen before the code is worth nothing after it.
+- With a code, the person may have that browser remembered for REMEMBER_DAYS (remember). Until then their sign-ins there
+  ask for none. Such a session has entered no code (mfa_at is empty), so what asks for one of the session itself still
+  does: connecting a bank, allowing a connector, the firm's setting. Turning it off, a reset, a changed sign-in email
+  or turning the person off forgets their computers.
 - A code works once. SESSION_TRIES wrong ones end the session; PERSON_TRIES in an hour refuse that person until the
   hour is over, right code or not.
 - An admin (Manage users) or the command line (staff --reset-mfa) can reset a person who lost their phone.
@@ -47,6 +51,7 @@ DIGITS = 6
 DRIFT_STEPS = 1               # a code from one step earlier or later is taken: clocks differ
 SESSION_TRIES = 5
 PERSON_TRIES = 10             # in an hour (signin.AUDIT_SECONDS)
+REMEMBER_DAYS = 90            # as long as a connector stands on one code (oauth.MFA_DAYS)
 POLICIES = ("optional", "bank_links", "everyone")
 NO_KEY = "Two-step sign-in is not set up on this site: whoever runs it sets LEDGER_MFA_KEY first."
 
@@ -239,16 +244,37 @@ def _take(conn, s: dict, code) -> str:
     return "locked" if wrong >= PERSON_TRIES else "wrong"
 
 
+def remember(conn, token, old=None) -> str | None:
+    """Remember the browser of a session that entered its code just now, for REMEMBER_DAYS from that code: the value of its
+    cookie, or None when the session did not. The time is fixed: signing in does not push it on. old is the cookie the
+    browser had, which this one replaces."""
+    device = secrets.token_urlsafe(32)
+    with conn.transaction():
+        made = audit.one(conn,
+            "insert into mfa_device (firm_id, actor_id, token_hash, expires_at) "
+            "select s.firm_id, s.actor_id, %s, s.mfa_at + make_interval(days => %s) from staff_session s join actor_mfa m on m.actor_id = s.actor_id "
+            "where s.token_hash = %s and s.mfa_at > now() - interval '1 minute' returning id, firm_id, actor_id",
+            (signin._hash(device), REMEMBER_DAYS, signin._hash(token or "")))
+        if made is None:
+            return None
+        if old:
+            conn.execute("delete from mfa_device where token_hash = %s and actor_id = %s", (signin._hash(old), made["actor_id"]))
+        audit.record(conn, made["firm_id"], None, made["actor_id"], "staff.mfa_remembered", "actor", made["actor_id"],
+                     after={"days": REMEMBER_DAYS}, via="signin")
+    return device
+
+
 # ---- turning it off, and what the firm asks for
 
 def turn_off(conn, token, code) -> str:
-    """The person of a session that entered a code turns two-step sign-in off for themselves, with one more code: 'ok',
-    'required' (the firm asks it of everyone), 'gone' (no such session, or it entered no code), or as check says. Their
-    sessions and connectors go on; none of them counts as having entered a code any more."""
+    """The person of a session that entered a code, or started on a remembered computer, turns two-step sign-in off for
+    themselves, with one more code: 'ok', 'required' (the firm asks it of everyone), 'gone' (no such session, or it owes
+    its code), or as check says. Their sessions and connectors go on; none of them counts as having entered a code any
+    more, and no computer is remembered."""
     with conn.transaction():
         s = audit.one(conn,
             "select s.id, s.firm_id, s.actor_id, s.mfa_tries, a.email, f.mfa_policy from staff_session s join actor a on a.id = s.actor_id "
-            "join firm f on f.id = s.firm_id where s.token_hash = %s and s.mfa_at is not null and a.active and a.kind = 'staff' "
+            "join firm f on f.id = s.firm_id where s.token_hash = %s and (s.mfa_at is not null or s.mfa_device_id is not null) and a.active and a.kind = 'staff' "
             "and s.expires_at > now() for update of s", (signin._hash(token or ""),))
         if s is None:
             return "gone"
@@ -288,7 +314,7 @@ def check_bank_link(mfa_at, policy: str) -> None:
         return
     if not offered():
         raise CommandError("Connecting a bank needs two-step sign-in. " + NO_KEY)
-    raise NeedsCode("Connecting a bank needs two-step sign-in. Set up an authenticator app first.")
+    raise NeedsCode("Connecting a bank needs a code from your authenticator app first.")
 
 
 # ---- reset

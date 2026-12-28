@@ -34,11 +34,12 @@ def must_code(row: str) -> str:
             f"or exists (select 1 from firm p where p.id = {row}.firm_id and p.mfa_policy = 'everyone'))")
 
 
-OWES = f"(s.mfa_at is null and {must_code('s')})"       # session s still has to enter a code before it counts
+# Session s still has to enter a code before it counts: it entered none, and did not start on a remembered computer.
+OWES = f"(s.mfa_at is null and s.mfa_device_id is null and {must_code('s')})"
 
 
 def owes_code(conn, actor_id) -> bool:
-    """Whether a new sign-in of this staff member must end with a code."""
+    """Whether a sign-in of this staff member must end with a code (on a computer that is not remembered)."""
     return conn.execute(f"select {must_code('x')} from (select id as actor_id, firm_id from actor where id = %s) x", (actor_id,)).fetchone()[0]
 
 # Why a sign-in was refused. The person sees one of two plain sentences; the audit row has the reason.
@@ -281,31 +282,37 @@ def refused(conn, reason: str, rows=(), **detail) -> bool:
 
 # ---- sessions
 
-def open_session(conn, staff: dict, hours: float, idle_minutes: float) -> str:
-    """Start a session for a staff actor (id, firm_id) and return its token, which goes in the cookie and
-    nowhere else. Also clears out sessions that have run out. If the person owes a code (owes_code) the session
-    is no use until they enter it (mfa.check, mfa.enroll), which replaces this token."""
+def open_session(conn, staff: dict, hours: float, idle_minutes: float, device: str | None = None) -> tuple[str, bool]:
+    """Start a session for a staff actor (id, firm_id) and return (its token, whether it owes a code). The token goes in
+    the cookie and nowhere else. Also clears out sessions that have run out. A session that owes a code is no use until
+    the person enters it (mfa.check, mfa.enroll), which replaces this token. device is the browser's remembered-computer
+    cookie (mfa.remember): good for that person, and not run out, it stands in for the code."""
     token = secrets.token_urlsafe(32)
     with conn.transaction():
         clean_up(conn, idle_minutes)
+        known = audit.one(conn, "select id from mfa_device where token_hash = %s and actor_id = %s and expires_at > now()",
+                          (_hash(device), staff["id"])) if device else None
         session_id = conn.execute(
-            "insert into staff_session (firm_id, actor_id, token_hash, expires_at) "
-            "values (%s, %s, %s, now() + make_interval(secs => %s)) returning id",
-            (staff["firm_id"], staff["id"], _hash(token), hours * 3600)).fetchone()[0]
-        audit.record(conn, staff["firm_id"], None, staff["id"], "session.signed_in", "staff_session", session_id, via="signin")
-    return token
+            "insert into staff_session (firm_id, actor_id, token_hash, expires_at, mfa_device_id) "
+            "values (%s, %s, %s, now() + make_interval(secs => %s), %s) returning id",
+            (staff["firm_id"], staff["id"], _hash(token), hours * 3600, known and known["id"])).fetchone()[0]
+        audit.record(conn, staff["firm_id"], None, staff["id"], "session.signed_in", "staff_session", session_id,
+                     after={"with": "remembered computer"} if known else None, via="signin")
+        owes = conn.execute(f"select {OWES} from staff_session s where s.id = %s", (session_id,)).fetchone()[0]
+    return token, owes
 
 
 def lookup(conn, token: str, idle_minutes: float, touch: bool = True) -> dict | None:
     """The active staff actor a session token belongs to (actor_id, firm_id, name, email, firm_name, mfa_policy,
-    mfa_at, owes_code), or None: unknown, signed out, past its end, idle too long, waiting for its code too long, or the
-    person is no longer active. mfa_at is when this session entered a code, None if it has not. owes_code: it must before
+    mfa_at, remembered, owes_code), or None: unknown, signed out, past its end, idle too long, waiting for its code too long, or the
+    person is no longer active. mfa_at is when this session entered a code, None if it has not. remembered: it
+    started on a remembered computer instead. owes_code: it must enter one before
     it counts, and the caller must refuse it everything but the code page. That is looked up on every request, so turning
     two-step sign-in on, for a person or the firm, reaches sessions already open."""
     if not token:
         return None
     row = audit.one(conn,
-        f"select {STAFF}, f.mfa_policy, s.mfa_at, {OWES} as owes_code, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
+        f"select {STAFF}, f.mfa_policy, s.mfa_at, s.mfa_device_id is not null as remembered, {OWES} as owes_code, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
         "from staff_session s join actor a on a.id = s.actor_id and a.firm_id = s.firm_id join firm f on f.id = s.firm_id "
         "where s.token_hash = %s and a.active and a.kind = 'staff' and s.expires_at > now() "
         "and s.last_seen_at > now() - make_interval(secs => %s) "
@@ -352,8 +359,11 @@ def clean_up(conn, idle_minutes: float) -> int:
 
 def sweep(conn, idle_minutes: float) -> dict:
     """The upkeep pass: delete sessions nobody can use any more, the notes of used tokens that have since
-    expired, and rate-limit counters from past days. Returns how many of each."""
+    expired, remembered computers past their time, and rate-limit counters from past days. Returns how many of each.
+    A computer whose session is still open waits for the next pass, so nobody is stopped in the middle of the day."""
     return {"sessions": clean_up(conn, idle_minutes),
+            "remembered_computers": conn.execute("delete from mfa_device d where d.expires_at < now() "
+                                                 "and not exists (select 1 from staff_session s where s.mfa_device_id = d.id)").rowcount,
             "signin_tokens": conn.execute("delete from signin_token_used where expires_at < now()").rowcount,
             "signin_codes": conn.execute("delete from signin_code where expires_at < now()").rowcount,
             "signin_pending": conn.execute("delete from signin_oidc_pending where expires_at < now()").rowcount,

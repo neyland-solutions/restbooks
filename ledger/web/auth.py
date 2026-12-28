@@ -282,6 +282,11 @@ class Settings:
     def cookie(self) -> str:
         return "__Host-ledger_session" if self.secure else "ledger_session"
 
+    @property
+    def device_cookie(self) -> str:
+        """The cookie of a remembered computer (mfa.remember). Signing out leaves it."""
+        return "__Host-ledger_device" if self.secure else "ledger_device"
+
     def cookie_flags(self) -> dict:
         return {"httponly": True, "samesite": "lax", "secure": self.secure, "path": "/"}
 
@@ -461,7 +466,7 @@ class Hosted:
             return await _json({"error": "This write did not carry the session token. Reload the page."}, 403)(scope, receive, send)
         # The endpoint uses this same connection (core.Call), so a request costs one checkout.
         scope["ledger"] = {"conn": conn, "firm_id": who["firm_id"], "actor_id": who["actor_id"], "firm_name": who["firm_name"],
-                           "staff": who["name"], "email": who["email"], "role": who["role"], "mfa_at": who["mfa_at"],
+                           "staff": who["name"], "email": who["email"], "role": who["role"], "mfa_at": who["mfa_at"], "remembered": who["remembered"],
                            "mfa_policy": who["mfa_policy"], "token": signin.csrf(token)}
         try:
             await self.app(scope, receive, send)
@@ -563,7 +568,7 @@ def routes(settings: Settings, verifier: "neonauth.Verifier | None", provider: "
             # The last step: find the staff member (nobody is created) and start a session.
             staff, reason, rows = signin.match_staff(c, verifier.issuer, subject, email)
             if staff is not None:
-                session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes), signin.owes_code(c, staff["id"])
+                session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes, request.cookies.get(settings.device_cookie))
         if staff is None:
             return refuse(request, reason, rows, email=email, subject=subject)
         answer = _json({"next": mfa_url(target) if owes else target})       # owing a code, the session counts once it is in
@@ -741,9 +746,9 @@ def open_routes(settings: Settings, provider: "oidc_mod.Provider | None", mailer
         with db.pooled() as c:
             return signin.hits(c, "failed", client_address(request, settings)) >= signin.FAILED_LIMIT
 
-    def signed_in(staff: dict, target: str) -> RedirectResponse:
+    def signed_in(request: Request, staff: dict, target: str) -> RedirectResponse:
         with db.pooled() as c:
-            session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes), signin.owes_code(c, staff["id"])
+            session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes, request.cookies.get(settings.device_cookie))
         answer = RedirectResponse(mfa_url(target) if owes else target, 303)     # owing a code, the session counts once it is in
         answer.headers["Cache-Control"] = "no-store"
         answer.set_cookie(settings.cookie, session, max_age=int(settings.session_hours * 3600), **settings.cookie_flags())
@@ -792,7 +797,7 @@ def open_routes(settings: Settings, provider: "oidc_mod.Provider | None", mailer
                 staff, reason, rows = signin.staff_by_email(c, email)
         if staff is None:
             return refuse(request, reason, rows, target, email=email, step="code", cause="email code")
-        return signed_in(staff, target)
+        return signed_in(request, staff, target)
 
     async def email_check(request: Request):
         data = await read_form(request)
@@ -841,7 +846,7 @@ def open_routes(settings: Settings, provider: "oidc_mod.Provider | None", mailer
             else:
                 with db.pooled() as c:
                     staff, reason, rows = signin.match_staff(c, provider.issuer, subject, email)
-                answer = signed_in(staff, pending["next"]) if staff else \
+                answer = signed_in(request, staff, pending["next"]) if staff else \
                     refuse(request, reason, rows, pending["next"], email=email, subject=subject)
         answer.delete_cookie(oidc_cookie, **settings.cookie_flags())
         return answer

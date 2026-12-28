@@ -98,6 +98,7 @@ class Call:
         self.role = who["role"] if who else "admin"
         # Hosted: when this session entered an authenticator code (None: it has not), and where the firm needs one.
         self.mfa_at, self.mfa_policy = (who["mfa_at"], who["mfa_policy"]) if who else (None, None)
+        self.mfa_on = bool(who and (who["mfa_at"] or who["remembered"]))      # two-step sign-in is on for the person
 
     @property
     def admin(self) -> bool:
@@ -113,7 +114,7 @@ class Call:
         if self.site.hosted and self.mfa_at is None:
             if not mfa.offered():
                 raise CommandError(f"{why} needs two-step sign-in. {mfa.NO_KEY}")
-            raise NeedsCode(f"{why} needs two-step sign-in. Set up an authenticator app first.")
+            raise NeedsCode(f"{why} needs a code from your authenticator app first.")
 
     @functools.cached_property
     def book(self) -> dict:
