@@ -98,6 +98,10 @@ def register(c):
     its entry (one account, or split over several), the running balance (signed debit-positive, as the general
     ledger gives it) and whether the line is in a finished reconciliation (reconciled) or cleared in the one in
     progress (cleared). start defaults to the first day of the fiscal year, end to today."""
+    return reports.in_snapshot(c.conn, lambda: _register(c))
+
+
+def _register(c):
     a = cmd.resolve_account(c.conn, c.book_id, c.need("account"))
     today = date.today()
     end = cmd._date(c.text("end", today), "end")

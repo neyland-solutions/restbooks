@@ -42,6 +42,7 @@ def book_summary(conn, firm_id, book_id) -> dict:
     return {**{k: b[k] for k in ("id", "name", "legal_name", "fiscal_year_start_month", "closed_through", "source", "pm_client_id")}, **counts}
 
 
+@reports.consistent_read
 def find_accounts(conn, firm_id, book_id, text="", type=None, include_inactive=False, as_of=None) -> list[dict]:
     """Accounts with their balance as of a date (default today), signed debit-positive, year closed into RE."""
     b = _book(conn, firm_id, book_id)
@@ -211,6 +212,7 @@ def firm_clients(conn, firm_id, text="", today=None) -> dict:
     return {"today": today, "month_end": end, "clients": rows}
 
 
+@reports.consistent_read
 def client_home(conn, firm_id, book_id, today=None) -> dict:
     """One client's home page. money_accounts: every active bank and card account with its balance in the books and,
     when the bank gave one, the bank's own balance (bank_balance_cents, as of bank_balance_date: bank.bank_balances,
