@@ -7,8 +7,9 @@ ledger/web/oauth_http.py; this module is the database side.
 
 - A token acts as one staff member in their own firm. Every write is recorded under that person's actor,
   via "connector: <client name>", so the audit trail reads "Pat via Claude".
-- Allowing one needs a session that entered an authenticator code (ledger/mfa.py), and holds for MFA_DAYS; then the
-  person allows it again. A grant from before that rule has no such moment on file, so it must be allowed again too.
+- For someone with two-step sign-in (ledger/mfa.py: they turned it on, or the firm asks it of everyone) allowing one
+  needs a session that entered a code, and holds for MFA_DAYS; then they allow it again. One they allowed without a code,
+  before two-step sign-in was on, must be allowed again too. Anyone else's stands until it is revoked.
 - It works only while the grant stands and the person is active. Turning someone off, or changing the email
   they sign in with (commands.set_staff_signin), revokes their grants, so their connectors stop at once.
 - Registering a client grants nothing. Clients are public (no secret); PKCE (S256) is required instead, and a
@@ -29,7 +30,7 @@ import hmac
 import secrets
 from urllib.parse import urlsplit
 
-from . import audit
+from . import audit, signin
 from .errors import CommandError
 
 SCOPE = "ledger"                    # the one scope: the tool server, as far as the person may go
@@ -40,12 +41,13 @@ CLIENT_PREFIX = "rbk_"
 CODE_MINUTES = 5
 ACCESS_MINUTES = 60
 REFRESH_DAYS = 30
-MFA_DAYS = 90                       # how long a connector works before the person must allow it again, with a code
+MFA_DAYS = 90                       # with two-step sign-in: how long a connector works before it must be allowed again, with a code
 MAX_REDIRECTS = 10
 MAX_URI_CHARS = 500
 MAX_NAME_CHARS = 100
 DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com")
-FRESH = f"(g.mfa_at is not null and g.mfa_at > now() - interval '{MFA_DAYS} days')"    # grant g is still covered by a code
+# Grant g is still covered by a code, or its person needs none.
+FRESH = f"(coalesce(g.mfa_at > now() - interval '{MFA_DAYS} days', false) or not {signin.must_code('g')})"
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 REGISTER_LIMIT = 20                 # registrations one address may make in a window (signin.RATE_SECONDS)
 FAILED_LIMIT = 30                   # refused token requests one address may make in a window
@@ -139,7 +141,8 @@ def client(conn, client_id) -> dict | None:
 def allow(conn, staff: dict, cl: dict, redirect_uri: str, code_challenge: str, scope: str, resource) -> str:
     """The signed-in staff member (actor_id, firm_id, mfa_at) said yes: make the code the client exchanges. One audit
     row, under that person. Returns the code, to go back to the client and nowhere else."""
-    if staff.get("mfa_at") is None:         # auth.Hosted lets nobody get here without one; this holds if that ever slips
+    # auth.Hosted lets nobody who owes a code get here without one; this holds if that ever slips.
+    if staff.get("mfa_at") is None and signin.owes_code(conn, staff["actor_id"]):
         raise CommandError("Enter the code from your authenticator app first.")
     code = CODE_PREFIX + secrets.token_urlsafe(32)
     with conn.transaction():
@@ -163,13 +166,14 @@ def _pair(conn, grant_id) -> dict:
 
 def exchange_code(conn, client_id, code, redirect_uri, verifier, resource) -> dict | None:
     """Tokens for a code, or None (invalid_grant): unknown, used, too old, for another client or address, a
-    wrong PKCE verifier, another resource, a person no longer active, or a yes given without an authenticator code. The code is used up either way."""
+    wrong PKCE verifier, another resource, a person no longer active, or a yes given without the authenticator code
+    that person owes. The code is used up either way."""
     if not isinstance(code, str) or not code.startswith(CODE_PREFIX) or len(code) > 200:
         return None
     with conn.transaction():
         row = audit.one(conn, "delete from oauth_code where code_hash = %s returning client_id, firm_id, actor_id, redirect_uri, "
                               "code_challenge, scope, resource, mfa_at, expires_at > now() as live", (_hash(code),))
-        if row is None or not row["live"] or row["client_id"] != client_id or row["mfa_at"] is None:
+        if row is None or not row["live"] or row["client_id"] != client_id or (row["mfa_at"] is None and signin.owes_code(conn, row["actor_id"])):
             return None
         if (redirect_uri or row["redirect_uri"]) != row["redirect_uri"] or not challenge_ok(verifier, row["code_challenge"]):
             return None

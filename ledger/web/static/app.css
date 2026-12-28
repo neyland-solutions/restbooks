@@ -585,3 +585,8 @@ a.money:hover { color: var(--link); text-decoration: underline; }
   display: grid; place-items: center; }
 .logo-side p { margin: 0 0 8px; }
 .logo-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+/* Firm settings: who needs two-step sign-in. */
+.two-step-choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
+.two-step-choice input { margin-top: 3px; }
+.two-step-choice span span { display: block; }

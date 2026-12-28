@@ -5,7 +5,7 @@ matching and review are the same as for a statement or a download.
 Flow:
   start_link    asks for a bank to be connected. That makes a request (bank_link_request), open for REQUEST_DAYS, and
                 nothing at Plaid: whoever asked, a person or an agent, never gets a Plaid address from it.
-  open_link     a staff member opens the request, signed in and with their authenticator code entered (the hosted app
+  open_link     a staff member opens the request, signed in and, unless the firm turned that off, with an authenticator code entered (the hosted app
                 lets nobody else reach it), and only then is a Plaid hosted link made, for OPEN_MINUTES. The bank login
                 happens on Plaid's page, never in RestBooks. Anyone holding a Plaid address can use it while it lasts,
                 so it is handed to that browser only, is not stored, and is in no list, tool answer or audit row.
@@ -265,7 +265,7 @@ def link_request(conn, firm_id, request_id, *, lock: bool = False) -> dict:
 @_tx
 def open_link(conn, firm_id, book_id, actor_id, request_id, *, dry_run: bool = False, via=None) -> dict:
     """Make the Plaid page for a request, for the staff member opening it now: {"url", "expires_at"}. Never offered to
-    agents over the network: the hosted app reaches it only from a session that entered its authenticator code. If an
+    agents over the network: the hosted app reaches it only from a session that mfa.check_bank_link lets through. If an
     earlier opening turns out to be finished, that is saved instead ({"finished": True, "linked": [...]})."""
     b = _book(conn, firm_id, book_id)
     r = link_request(conn, firm_id, request_id, lock=True)

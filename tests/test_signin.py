@@ -149,7 +149,7 @@ def shown_secret(page) -> bytes:
 
 
 def enter_code(browser, email, next="/", origin=SITE):
-    """The second step of any sign-in: set the authenticator up the first time, enter its code after that. A test signs
+    """Two-step sign-in: set the authenticator up the first time, enter its code after that. A test signs
     in faster than codes change, so the note of the last code taken is wiped first (test_mfa.py tests that note)."""
     page = browser.get("/mfa")
     assert page.status_code == 200, page.headers
@@ -174,11 +174,12 @@ def _email_now(person) -> str:
 
 
 def sign_in(s, who="a", browser=None, **claims) -> dict:
-    """Sign a firm's staff member in, authenticator code included. Returns the headers a write from that browser's page carries."""
+    """Sign a firm's staff member in, with an authenticator code if they owe one. Returns the headers a write from that browser's page carries."""
     browser = browser or s["browser"]
     r = hand_in(s, s["neon"].token(s[who]["user"], **claims), browser)
     assert r.status_code == 200, r.text
-    enter_code(browser, _email_now(s[who]))
+    if r.json()["next"].startswith("/mfa"):
+        enter_code(browser, _email_now(s[who]))
     return {"origin": SITE, "x-ledger-token": browser.get("/api/session").json()["token"]}
 
 
@@ -324,15 +325,10 @@ def test_sign_in_end_to_end(conn, site):
     b, a, neon = site["browser"], site["a"], site["neon"]
     token = neon.token(a["user"])
     r = hand_in(site, token, next="/#/reports")
-    assert r.status_code == 200 and r.json() == {"next": "/mfa?next=%2F%23%2Freports"} and r.headers["cache-control"] == "no-store"
+    assert r.status_code == 200 and r.json() == {"next": "/#/reports"} and r.headers["cache-control"] == "no-store"
     cookie = r.headers["set-cookie"]
     assert cookie.startswith("__Host-ledger_session=") and all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=43200"))
     assert "Domain" not in cookie
-    # Half a sign-in: the authenticator code comes next, and with it a new session token.
-    half = b.cookies.get("__Host-ledger_session")
-    assert b.get("/api/session").status_code == 401
-    enter_code(b, a["user"]["email"])
-    assert b.cookies.get("__Host-ledger_session") != half
     # The database holds the hash of the session token, never the token, and nothing of the Neon Auth token.
     value = b.cookies.get("__Host-ledger_session")
     stored = conn.execute("select token_hash, actor_id from staff_session where firm_id = %s", (a["firm"],)).fetchall()
@@ -423,7 +419,8 @@ def test_the_token_is_not_taken_at_its_word(conn, site):
 
 def test_only_staff_with_that_email_get_in_and_nobody_is_created(conn, site):
     neon, a, b = site["neon"], site["a"], site["b"]
-    actors = conn.execute("select count(*) from actor").fetchone()[0]
+    people = "select count(*) from actor where kind <> 'system'"          # refusals are written by each firm's "signin" system actor
+    actors = conn.execute(people).fetchone()[0]
     stranger = neon_user(conn, f"stranger.{a['tag']}@made-up.invalid")
     assert refused(hand_in(site, neon.token(stranger)), 403)
     assert audit_rows(conn, a["firm"], "signin.refused")[-1]["after"]["reason"] == "unknown_email"
@@ -443,7 +440,7 @@ def test_only_staff_with_that_email_get_in_and_nobody_is_created(conn, site):
     twin = neon_user(conn, a["email"])
     assert refused(hand_in(site, neon.token(twin), site["new_browser"]()), 403)
     assert audit_rows(conn, a["firm"], "signin.refused")[-1]["after"]["reason"] == "linked_to_another_account"
-    assert conn.execute("select count(*) from actor").fetchone()[0] == actors + 4       # the agent row above, the spare admin, and each firm's "signin" system actor for refusals: nobody from signing in
+    assert conn.execute(people).fetchone()[0] == actors + 2         # the agent row above and the spare admin: nobody from signing in
     assert sessions(conn, a) == 1 and sessions(conn, b) == 0
 
 
@@ -651,7 +648,7 @@ def test_staff_command(conn, site, capsys):
     assert f"Dana Field: signs in as {new}, staff, active." in capsys.readouterr().out
     assert main(["staff", *firm]) == 0
     listed = capsys.readouterr().out
-    assert f"Dana Field: {new}, staff, no authenticator yet, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}, admin" in listed
+    assert f"Dana Field: {new}, staff, two-step sign-in off, 0 open session(s)" in listed and f"{a['staff_name']}: {a['email']}, admin" in listed
     row = audit_rows(conn, a["firm"], "staff.signin_set")[-1]
     assert (row["kind"], row["name"], row["via"], row["before"], row["after"]) == ("system", "cli", "cli", None, {"email": new, "active": True, "role": "staff", "sessions_ended": 0})
     # Refused: not an address, an address someone else signs in with (in any firm), a name that is not there, a firm that is not there.

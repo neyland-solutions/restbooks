@@ -9,9 +9,9 @@ and audit rows hold reasons, never tokens.
 
 These tables (staff_session, signin_rate, signin_token_used) are access records, not ledger data, so they
 are written here and not in ledger/commands.py. What matters still leaves an audit row: a first sign-in
-linking an account, a session starting or ending, and a refused sign-in. A session opened here is only half a
-sign-in: it reaches nothing but the code page until its person enters a code from their authenticator (ledger/mfa.py). Connections are autocommit, as
-everywhere in the ledger: each function that writes more than one row opens its own transaction.
+linking an account, a session starting or ending, and a refused sign-in. Someone with two-step
+sign-in on is only half signed in by a session opened here: it reaches nothing but the code page until they enter a
+code from their authenticator (ledger/mfa.py). Connections are autocommit, as everywhere in the ledger: each function that writes more than one row opens its own transaction.
 """
 import hashlib
 import hmac
@@ -25,6 +25,21 @@ from . import commands as cmd
 PENDING_MINUTES = 30          # how long a session may wait for its authenticator code (long enough to install an app)
 TOUCH_SECONDS = 60            # last_seen_at is not rewritten more often than this
 STAFF = "a.id as actor_id, a.firm_id, a.name, a.email, a.role, f.name as firm_name"
+
+
+def must_code(row: str) -> str:
+    """SQL: the person of this row (it has actor_id and firm_id) must enter an authenticator code at sign-in. Either they
+    turned two-step sign-in on for themselves, or their firm asks it of everyone (ledger/mfa.py)."""
+    return (f"(exists (select 1 from actor_mfa m where m.actor_id = {row}.actor_id) "
+            f"or exists (select 1 from firm p where p.id = {row}.firm_id and p.mfa_policy = 'everyone'))")
+
+
+OWES = f"(s.mfa_at is null and {must_code('s')})"       # session s still has to enter a code before it counts
+
+
+def owes_code(conn, actor_id) -> bool:
+    """Whether a new sign-in of this staff member must end with a code."""
+    return conn.execute(f"select {must_code('x')} from (select id as actor_id, firm_id from actor where id = %s) x", (actor_id,)).fetchone()[0]
 
 # Why a sign-in was refused. The person sees one of two plain sentences; the audit row has the reason.
 NOT_SET_UP = ("unknown_email", "inactive_staff", "duplicate_email", "no_email", "linked_to_another_account",
@@ -268,8 +283,8 @@ def refused(conn, reason: str, rows=(), **detail) -> bool:
 
 def open_session(conn, staff: dict, hours: float, idle_minutes: float) -> str:
     """Start a session for a staff actor (id, firm_id) and return its token, which goes in the cookie and
-    nowhere else. Also clears out sessions that have run out. The session still needs its code (mfa.check, mfa.enroll),
-    which replaces this token."""
+    nowhere else. Also clears out sessions that have run out. If the person owes a code (owes_code) the session
+    is no use until they enter it (mfa.check, mfa.enroll), which replaces this token."""
     token = secrets.token_urlsafe(32)
     with conn.transaction():
         clean_up(conn, idle_minutes)
@@ -282,18 +297,19 @@ def open_session(conn, staff: dict, hours: float, idle_minutes: float) -> str:
 
 
 def lookup(conn, token: str, idle_minutes: float, touch: bool = True) -> dict | None:
-    """The active staff actor a session token belongs to (actor_id, firm_id, name, email, firm_name, mfa_at), or
-    None: unknown, signed out, past its end, idle too long, waiting for its code too long, or the person is no longer
-    active. mfa_at None: the person has not entered their authenticator code yet, and the caller must refuse them
-    everything but the code page."""
+    """The active staff actor a session token belongs to (actor_id, firm_id, name, email, firm_name, mfa_policy,
+    mfa_at, owes_code), or None: unknown, signed out, past its end, idle too long, waiting for its code too long, or the
+    person is no longer active. mfa_at is when this session entered a code, None if it has not. owes_code: it must before
+    it counts, and the caller must refuse it everything but the code page. That is looked up on every request, so turning
+    two-step sign-in on, for a person or the firm, reaches sessions already open."""
     if not token:
         return None
     row = audit.one(conn,
-        f"select {STAFF}, s.mfa_at, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
+        f"select {STAFF}, f.mfa_policy, s.mfa_at, {OWES} as owes_code, s.id as session_id, s.last_seen_at < now() - make_interval(secs => %s) as stale "
         "from staff_session s join actor a on a.id = s.actor_id and a.firm_id = s.firm_id join firm f on f.id = s.firm_id "
         "where s.token_hash = %s and a.active and a.kind = 'staff' and s.expires_at > now() "
         "and s.last_seen_at > now() - make_interval(secs => %s) "
-        "and (s.mfa_at is not null or s.created_at > now() - make_interval(mins => %s))",
+        f"and (not {OWES} or s.created_at > now() - make_interval(mins => %s))",
         (TOUCH_SECONDS, _hash(token), idle_minutes * 60, PENDING_MINUTES))
     if row is None:
         return None
@@ -330,7 +346,7 @@ def clean_up(conn, idle_minutes: float) -> int:
     long, or of someone inactive."""
     return conn.execute(
         "delete from staff_session s where s.expires_at <= now() or s.last_seen_at <= now() - make_interval(secs => %s) "
-        "or (s.mfa_at is null and s.created_at <= now() - make_interval(mins => %s)) "
+        f"or ({OWES} and s.created_at <= now() - make_interval(mins => %s)) "
         "or not (select a.active from actor a where a.id = s.actor_id)", (idle_minutes * 60, PENDING_MINUTES)).rowcount
 
 
@@ -351,6 +367,6 @@ def staff_list(conn, firm_id, idle_minutes: float = 60) -> list[dict]:
     return audit.rows(conn,
         "select a.id, a.name, a.email, a.active, a.role, a.signin_subject is not null as linked, "
         "  exists (select 1 from actor_mfa m where m.actor_id = a.id) as mfa, "
-        "  (select count(*) from staff_session s where s.actor_id = a.id and s.mfa_at is not null and s.expires_at > now() "
+        f"  (select count(*) from staff_session s where s.actor_id = a.id and not {OWES} and s.expires_at > now() "
         "     and s.last_seen_at > now() - make_interval(secs => %s)) as sessions "
         "from actor a where a.firm_id = %s and a.kind = 'staff' order by a.name", (idle_minutes * 60, firm_id))

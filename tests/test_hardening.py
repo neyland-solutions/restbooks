@@ -9,7 +9,7 @@ import uuid
 import pytest
 
 from ledger import bank, commands as cmd
-from test_signin import SITE, sign_in, site  # noqa: F401  (site is a fixture)
+from test_signin import SITE, enter_code, sign_in, site  # noqa: F401  (site is a fixture)
 
 BODY = {"dry_run": False, "name": "Made-up name", "type": "Expense", "number": "6999", "kind": "vendor", "date": "2026-03-10",
         "reason": "made-up reason", "memo": "made-up memo", "through": "2026-01-31", "active": False, "account": "1000",
@@ -116,7 +116,7 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
                     assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next="), (method, path)
                 else:
                     assert answer.status_code == 401, (method, path, answer.status_code)
-            elif path in ("/mfa", "/mfa/check", "/mfa/enroll", "/mfa/leave"):    # nobody is signing in here: to the sign-in page
+            elif path in ("/mfa", "/mfa/check", "/mfa/enroll", "/mfa/off", "/mfa/leave"):    # nobody is signing in here: to the sign-in page
                 assert answer.status_code in (303, 405) and answer.headers.get("location", "/login").startswith(("/login", "/mfa")), (method, path, answer.status_code)
             elif path == "/bank-link/{id}" and method in ("GET", "HEAD"):
                 assert answer.status_code == 303 and answer.headers["location"].startswith("/login?next=%2Fbank-link%2F"), (method, path)
@@ -134,9 +134,16 @@ def test_without_a_session_every_route_of_the_app_is_shut(conn, site, two):  # n
     assert http.get("/static/app.js").status_code == 200 and http.get("/static/index.html").status_code == 200     # the client's files hold no book data
 
 
+def signed_in_with_a_code(site, person) -> dict:  # noqa: F811
+    """Past two-step sign-in, so the bank link routes get as far as asking whose book it is."""
+    sign_in(site, "a")
+    enter_code(site["browser"], person["user"]["email"])
+    return {"origin": SITE, "x-ledger-token": site["browser"].get("/api/session").json()["token"]}
+
+
 def test_the_other_firms_book_is_not_there_by_any_route(conn, site, two):  # noqa: F811
     a, b = two
-    http, ok = site["browser"], sign_in(site, "a")
+    http, ok = site["browser"], signed_in_with_a_code(site, a)
     before = state(conn, a), state(conn, b)
     for ref in (b["book"], b["book_name"]):                 # by id and by name
         for method, path in book_routes(site["app"]):
@@ -158,7 +165,7 @@ def test_the_other_firms_book_is_not_there_by_any_route(conn, site, two):  # noq
 def test_the_other_firms_rows_are_not_reachable_through_your_own_book(conn, site, two):  # noqa: F811
     """A's own book in the address, B's ids everywhere else: in the path, and inside the body."""
     a, b = two
-    http, ok = site["browser"], sign_in(site, "a")
+    http, ok = site["browser"], signed_in_with_a_code(site, a)
     before = state(conn, a), state(conn, b)
     for method, path in book_routes(site["app"]):
         if path.count("{") < 2 or "{kind}" in path:

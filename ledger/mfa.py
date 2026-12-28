@@ -1,23 +1,33 @@
-"""The second factor of a hosted sign-in: a six-digit code from an authenticator app (TOTP, RFC 6238). Database
+"""Two-step sign-in: a six-digit code from an authenticator app (TOTP, RFC 6238) after the hosted sign-in. Database
 only; the pages are in ledger/web/mfa_http.py and the guard that enforces it is auth.Hosted.
 
 Google, an emailed code or an OpenID provider says who somebody is (ledger/signin.py). None of them proves a second
-factor was used, so RestBooks asks for its own at every sign-in, and there is no setting that turns it off:
+factor was used, so RestBooks asks for its own. Each person turns it on or off for themselves; from then on every
+sign-in of theirs ends with a code. Where a code is needed beyond that is one setting of the firm (POLICIES, firm.mfa_policy):
 
-- A new session can reach the code page and sign out, nothing else, for signin.PENDING_MINUTES (auth.Hosted).
-- The first time, the person scans a QR code, enters a code to show it worked, and is shown RECOVERY_CODES
+    optional     nowhere: it is each person's choice
+    bank_links   before connecting or reconnecting a bank, or opening a bank link (the default). Whoever does that sets
+                 up an authenticator first; nobody else has to
+    everyone     at every sign-in, and nobody can turn it off
+
+An admin changes it on Firm settings, in a session that entered a code, or from the command line
+(staff --two-step). No agent or connector tool does.
+
+- A session that owes a code can reach the code page and sign out, nothing else, for signin.PENDING_MINUTES (auth.Hosted).
+- To turn it on, the person scans a QR code, enters a code to show it worked, and is shown RECOVERY_CODES
   recovery codes once. The secret belongs to that browser's session until it is confirmed.
 - A right code gives the session a new token, so a cookie seen before the code is worth nothing after it.
 - A code works once. SESSION_TRIES wrong ones end the session; PERSON_TRIES in an hour refuse that person until the
   hour is over, right code or not.
 - An admin (Manage users) or the command line (staff --reset-mfa) can reset a person who lost their phone and codes.
-  That ends their sessions and connectors, and they enroll again. No agent or connector tool does this.
+  That ends their sessions and connectors, and they can enroll again. No agent or connector tool does this.
 
 Secrets are encrypted with LEDGER_MFA_KEY (32 random bytes, base64: `python -m ledger mfa-key`), and recovery codes are
-kept as hashes keyed with it. Losing the key means everyone must be reset and enroll again.
+kept as hashes keyed with it. Without the key nobody can turn two-step sign-in on, and where a code is needed the answer
+is no. Losing it means everyone who had it on must be reset and enroll again.
 
-Like sessions, these are access records, so they are written here and not in ledger/commands.py. Enrolling, a reset, a
-lockout, a used recovery code and refused codes leave audit rows, never with a code or secret in them.
+Like sessions, these are access records, so they are written here and not in ledger/commands.py. Enrolling, turning off, a reset,
+a lockout, a used recovery code, refused codes and a changed setting leave audit rows, never with a code or secret in them.
 """
 import base64
 import binascii
@@ -30,7 +40,7 @@ import time
 from urllib.parse import quote, urlencode
 
 from . import audit, signin
-from .errors import CommandError
+from .errors import CommandError, NeedsCode
 
 STEP_SECONDS = 30
 DIGITS = 6
@@ -40,15 +50,22 @@ PERSON_TRIES = 10             # in an hour (signin.AUDIT_SECONDS)
 RECOVERY_CODES = 10
 RECOVERY_CHARS = 10
 ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"     # no 0, 1, I, L, O or U: read off paper
+POLICIES = ("optional", "bank_links", "everyone")
+NO_KEY = "Two-step sign-in is not set up on this site: whoever runs it sets LEDGER_MFA_KEY first."
 
 
 # ---- the key
+
+def offered(env=None) -> bool:
+    """Whether this site has a key, so people can turn two-step sign-in on. A key that is no good stops the start (auth)."""
+    return bool(((os.environ if env is None else env).get("LEDGER_MFA_KEY") or "").strip())
+
 
 def key(env=None) -> bytes:
     env = os.environ if env is None else env
     raw = (env.get("LEDGER_MFA_KEY") or "").strip()
     if not raw:
-        raise CommandError("LEDGER_MFA_KEY is not set. It encrypts the authenticator secrets of everyone who signs in. "
+        raise CommandError("LEDGER_MFA_KEY is not set. It encrypts people's authenticator secrets. "
                            "Make one with python -m ledger mfa-key and keep it with the other secrets.")
     try:
         value = base64.b64decode(raw.rstrip("=").replace("-", "+").replace("_", "/") + "=" * (-len(raw.rstrip("=")) % 4), validate=True)
@@ -130,13 +147,14 @@ def _recovery_hash(actor_id, code) -> str:
 # ---- a session on its way through the code page
 
 def _waiting(conn, token) -> dict | None:
-    """The session of a token that still needs its code, locked for this transaction; None when there is none."""
+    """The session of a token that has not entered a code, locked for this transaction; None when there is none. One that
+    owes a code waits only so long; one that does not may set up an authenticator at any time."""
     if not token:
         return None
     return audit.one(conn,
         "select s.id, s.firm_id, s.actor_id, s.mfa_tries, s.mfa_pending_enc, a.email from staff_session s join actor a on a.id = s.actor_id "
         "where s.token_hash = %s and s.mfa_at is null and a.active and a.kind = 'staff' and s.expires_at > now() "
-        "and s.created_at > now() - make_interval(mins => %s) for update of s", (signin._hash(token), signin.PENDING_MINUTES))
+        f"and (not {signin.OWES} or s.created_at > now() - make_interval(mins => %s)) for update of s", (signin._hash(token), signin.PENDING_MINUTES))
 
 
 def _passed(conn, session: dict, how: str) -> str:
@@ -196,48 +214,108 @@ def enroll(conn, token, code) -> tuple[str, str | None, list[str]]:
 def check(conn, token, code) -> tuple[str, str | None]:
     """Take a code from the app, or a recovery code, for a waiting session: ('ok', the session's new token), or
     ('wrong' | 'ended' | 'locked' | 'gone' | 'not_enrolled', None). 'ended': that was one wrong code too many and the
-    session is deleted. The person's row is locked, so guesses made at the same moment are counted one by one."""
+    session is deleted."""
     with conn.transaction():
         s = _waiting(conn, token)
         if s is None:
             return "gone", None
-        actor = s["actor_id"]
-        m = audit.one(conn, "select secret_enc, last_step from actor_mfa where actor_id = %s for update", (actor,))
-        if m is None:
-            return "not_enrolled", None
-        if signin.hits(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS) >= PERSON_TRIES:
-            return "locked", None
-        digits = _digits(code)
-        if digits:
-            step = _step_of(_unseal(m["secret_enc"], actor), digits, m["last_step"])
-            if step is not None:
-                conn.execute("update actor_mfa set last_step = %s where actor_id = %s", (step, actor))
-                return "ok", _passed(conn, s, "authenticator")
-        elif len(_clean_recovery(code)) == RECOVERY_CHARS:
-            if conn.execute("update mfa_recovery_code set used_at = now() where actor_id = %s and code_hash = %s and used_at is null",
-                            (actor, _recovery_hash(actor, code))).rowcount == 1:
-                left = conn.execute("select count(*) from mfa_recovery_code where actor_id = %s and used_at is null", (actor,)).fetchone()[0]
-                audit.record(conn, s["firm_id"], None, actor, "staff.mfa_recovery_used", "actor", actor, after={"codes_left": left}, via="signin")
-                return "ok", _passed(conn, s, "recovery code")
-        # Wrong. Counted for the person as well, so a new session does not start the count again.
-        wrong = signin.hit(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS)
-        signin.refused(conn, "wrong_mfa_code", [{"firm_id": s["firm_id"], "id": actor}], email=s["email"])
-        if wrong == PERSON_TRIES:
-            audit.record(conn, s["firm_id"], None, actor, "staff.mfa_locked", "actor", actor, after={"wrong_codes_this_hour": wrong}, via="signin")
-        if s["mfa_tries"] + 1 >= SESSION_TRIES:
-            conn.execute("delete from staff_session where id = %s", (s["id"],))
-            audit.record(conn, s["firm_id"], None, actor, "session.revoked", "actor", actor, before={"sessions": 1},
-                         after={"why": f"{SESSION_TRIES} wrong authenticator codes"}, via="signin")
-            return "ended", None
-        conn.execute("update staff_session set mfa_tries = mfa_tries + 1 where id = %s", (s["id"],))
-        return "locked" if wrong >= PERSON_TRIES else "wrong", None
+        outcome, how = _take(conn, s, code)
+        return outcome, _passed(conn, s, how) if outcome == "ok" else None
+
+
+def _take(conn, s: dict, code) -> tuple[str, str | None]:
+    """Use up a code of the person of session s: ('ok', what it was), or why not (check). The person's row is locked, so
+    guesses made at the same moment are counted one by one."""
+    actor = s["actor_id"]
+    m = audit.one(conn, "select secret_enc, last_step from actor_mfa where actor_id = %s for update", (actor,))
+    if m is None:
+        return "not_enrolled", None
+    if signin.hits(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS) >= PERSON_TRIES:
+        return "locked", None
+    digits = _digits(code)
+    if digits:
+        step = _step_of(_unseal(m["secret_enc"], actor), digits, m["last_step"])
+        if step is not None:
+            conn.execute("update actor_mfa set last_step = %s where actor_id = %s", (step, actor))
+            return "ok", "authenticator"
+    elif len(_clean_recovery(code)) == RECOVERY_CHARS:
+        if conn.execute("update mfa_recovery_code set used_at = now() where actor_id = %s and code_hash = %s and used_at is null",
+                        (actor, _recovery_hash(actor, code))).rowcount == 1:
+            left = conn.execute("select count(*) from mfa_recovery_code where actor_id = %s and used_at is null", (actor,)).fetchone()[0]
+            audit.record(conn, s["firm_id"], None, actor, "staff.mfa_recovery_used", "actor", actor, after={"codes_left": left}, via="signin")
+            return "ok", "recovery code"
+    # Wrong. Counted for the person as well, so a new session does not start the count again.
+    wrong = signin.hit(conn, "mfa_failed", str(actor), signin.AUDIT_SECONDS)
+    signin.refused(conn, "wrong_mfa_code", [{"firm_id": s["firm_id"], "id": actor}], email=s["email"])
+    if wrong == PERSON_TRIES:
+        audit.record(conn, s["firm_id"], None, actor, "staff.mfa_locked", "actor", actor, after={"wrong_codes_this_hour": wrong}, via="signin")
+    if s["mfa_tries"] + 1 >= SESSION_TRIES:
+        conn.execute("delete from staff_session where id = %s", (s["id"],))
+        audit.record(conn, s["firm_id"], None, actor, "session.revoked", "actor", actor, before={"sessions": 1},
+                     after={"why": f"{SESSION_TRIES} wrong authenticator codes"}, via="signin")
+        return "ended", None
+    conn.execute("update staff_session set mfa_tries = mfa_tries + 1 where id = %s", (s["id"],))
+    return "locked" if wrong >= PERSON_TRIES else "wrong", None
+
+
+# ---- turning it off, and what the firm asks for
+
+def turn_off(conn, token, code) -> str:
+    """The person of a session that entered a code turns two-step sign-in off for themselves, with one more code: 'ok',
+    'required' (the firm asks it of everyone), 'gone' (no such session, or it entered no code), or as check says. Their
+    sessions and connectors go on; none of them counts as having entered a code any more."""
+    with conn.transaction():
+        s = audit.one(conn,
+            "select s.id, s.firm_id, s.actor_id, s.mfa_tries, a.email, f.mfa_policy from staff_session s join actor a on a.id = s.actor_id "
+            "join firm f on f.id = s.firm_id where s.token_hash = %s and s.mfa_at is not null and a.active and a.kind = 'staff' "
+            "and s.expires_at > now() for update of s", (signin._hash(token or ""),))
+        if s is None:
+            return "gone"
+        if s["mfa_policy"] == "everyone":
+            return "required"
+        outcome, how = _take(conn, s, code)
+        if outcome == "ok":
+            actor = s["actor_id"]
+            conn.execute("delete from actor_mfa where actor_id = %s", (actor,))
+            conn.execute("update staff_session set mfa_at = null, mfa_tries = 0 where actor_id = %s", (actor,))
+            audit.record(conn, s["firm_id"], None, actor, "staff.mfa_turned_off", "actor", actor, before={"enrolled": True},
+                         after={"enrolled": False, "with": how}, via="signin")
+        return outcome
+
+
+def set_policy(conn, firm_id, actor_id, policy, *, via=None) -> dict:
+    """Where the firm needs a code (POLICIES). The caller has checked who asks: api/staff.py an admin whose session
+    entered one, or the command line."""
+    policy = (policy or "").strip().lower().replace("-", "_")
+    if policy not in POLICIES:
+        raise CommandError("Two-step sign-in is needed for one of: optional (nobody has to), bank_links (connecting a bank), everyone.")
+    with conn.transaction():
+        was = conn.execute("select mfa_policy from firm where id = %s for update", (firm_id,)).fetchone()[0]
+        if was != policy:
+            conn.execute("update firm set mfa_policy = %s where id = %s", (policy, firm_id))
+            audit.record(conn, firm_id, None, actor_id, "firm.mfa_policy", "firm", firm_id, before={"mfa_policy": was},
+                         after={"mfa_policy": policy}, via=via)
+    without = conn.execute("select count(*) from actor a where a.firm_id = %s and a.kind = 'staff' and a.active and a.email is not null "
+                           "and not exists (select 1 from actor_mfa m where m.actor_id = a.id)", (firm_id,)).fetchone()[0]
+    return {"policy": policy, "was": was, "people_without": without}
+
+
+def check_bank_link(mfa_at, policy: str) -> None:
+    """Refuse a hosted session that may not connect a bank: the firm needs a code for it and this session entered none.
+    NeedsCode when the person can put that right on the code page."""
+    if policy == "optional" or mfa_at is not None:
+        return
+    if not offered():
+        raise CommandError("Connecting a bank needs two-step sign-in. " + NO_KEY)
+    raise NeedsCode("Connecting a bank needs two-step sign-in. Set up an authenticator app first.")
 
 
 # ---- reset
 
 def reset(conn, firm_id, actor_id, name, *, via=None) -> dict:
-    """Forget a staff member's authenticator and recovery codes, end their sessions and connectors, and let them enroll
-    again at their next sign-in. actor_id is who did it."""
+    """Forget a staff member's authenticator and recovery codes and end their sessions and connectors. Two-step sign-in
+    is then off for them until they set it up again (at their next sign-in, if the firm asks it of everyone). actor_id
+    is who did it."""
     from . import oauth
     name = (name or "").strip()
     with conn.transaction():

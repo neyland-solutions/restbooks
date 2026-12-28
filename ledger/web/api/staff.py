@@ -45,13 +45,24 @@ def set_staff(c):
 @post(routes, "/api/firm/staff/reset-mfa")
 def reset_mfa(c):
     """Forget the authenticator and recovery codes of someone who lost them ({"name"}). Their sessions and connectors end,
-    and they set up a new one at their next sign-in. Dry run unless dry_run is false. Not for oneself: another admin, or
-    the command line, can. There is no agent tool for this, on purpose: it takes a person who has entered a code."""
+    and two-step sign-in is off for them until they set it up again. Dry run unless dry_run is false. Not for oneself: another admin, or
+    the command line, can. There is no agent tool for this, on purpose: it takes a person."""
     c.need_admin()
     name = c.need("name")
     if c.site.hosted and name == c.staff:
         raise CommandError("You cannot reset your own authenticator from here. Ask another admin to do it.")
     return c.firm_write(mfa.reset, name)
+
+
+@post(routes, "/api/firm/two-step")
+def set_two_step(c):
+    """Where the firm needs an authenticator code ({"policy"}: optional, bank_links or everyone; mfa.POLICIES). On the
+    hosted site this session must have entered one itself, so a session somebody left open cannot loosen it, and nobody
+    asks of everyone what they have not set up. Dry run unless dry_run is false. No agent tool, on purpose; the command
+    line does it too (staff --two-step)."""
+    c.need_admin()
+    c.need_code("Changing this")
+    return c.firm_write(mfa.set_policy, c.need("policy"))
 
 
 def _email_of(c, name) -> str | None:

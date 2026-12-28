@@ -38,8 +38,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import commands as cmd, db, queries
-from ..errors import CommandError
+from .. import commands as cmd, db, mfa, queries
+from ..errors import CommandError, NeedsCode
 
 
 class Forbidden(CommandError):
@@ -96,6 +96,8 @@ class Call:
         self.firm_name, self.staff, self.token = (who["firm_name"], who["staff"], who["token"]) if who else (site.firm_name, site.staff, site.token)
         # admin or staff. Local runs are the owner's own machine: admin.
         self.role = who["role"] if who else "admin"
+        # Hosted: when this session entered an authenticator code (None: it has not), and where the firm needs one.
+        self.mfa_at, self.mfa_policy = (who["mfa_at"], who["mfa_policy"]) if who else (None, None)
 
     @property
     def admin(self) -> bool:
@@ -105,6 +107,13 @@ class Call:
         """Refuse unless the person is an admin (the firm's users are theirs alone to see and change)."""
         if not self.admin:
             raise Forbidden("Only an admin can see or change the firm's users. Ask an admin.")
+
+    def need_code(self, why: str):
+        """Refuse a hosted session that entered no authenticator code. Local runs have no sign-in, so none is asked."""
+        if self.site.hosted and self.mfa_at is None:
+            if not mfa.offered():
+                raise CommandError(f"{why} needs two-step sign-in. {mfa.NO_KEY}")
+            raise NeedsCode(f"{why} needs two-step sign-in. Set up an authenticator app first.")
 
     @functools.cached_property
     def book(self) -> dict:
@@ -197,6 +206,8 @@ def _run(site: Site, fn, call: Call):
             return out if isinstance(out, Response) else JSONResponse(plain(out))
         except Forbidden as e:
             return error(str(e), 403)
+        except NeedsCode as e:                       # the page sends the person to /mfa and back (static/api.js)
+            return JSONResponse({"error": str(e), "mfa_needed": True}, status_code=403)
         except CommandError as e:
             return error(str(e))
         except psycopg.errors.RaiseException as e:   # a database rule (balance, closed period, frozen lines)

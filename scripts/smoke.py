@@ -1,12 +1,12 @@
 """A running copy of the app, checked from outside the way a person would use it: the sign-in page loads with
-its security headers, a code is asked for, read from the server's log, handed in, and then a code
-from an authenticator app, before which nothing is served. The session then reads the firm. Standard library only, so it runs anywhere. Used by CI against docker compose; works against any
+its security headers, a code is asked for, read from the server's log and handed in, and the session
+reads the firm. Then two-step sign-in is turned on, and from the next run on nothing is served before its code. Standard library only, so it runs anywhere. Used by CI against docker compose; works against any
 copy whose codes go to the log (LEDGER_EMAIL_CODES_TO_LOG=1).
 
     python scripts/smoke.py --base http://localhost:8080 --email you@example.com --logs "docker compose logs app" --authenticator smoke-authenticator.json
 
-The first run sets the authenticator up and keeps it in the file --authenticator names; a later run (after a
-restart, say) signs in with it. Use it only with a made-up person.
+The first run signs in without a code, sets an authenticator up and keeps it in the file --authenticator names; a later
+run (after a restart, say) signs in with it. Use it only with a made-up person.
 
 Exits 0 when every check passes; otherwise prints which one failed and exits 1.
 """
@@ -101,16 +101,20 @@ def main() -> None:
     status, _, body = call("/auth/email/check", {"email": a.email, "code": code, "next": "/"})
     if status != 200:
         fail(f"handing in the right code (status {status})")
-    if call("/api/books")[0] != 401 or call("/api/session")[0] != 401:
-        fail("the API answered before the authenticator code")
-    print("ok  nothing is served before the authenticator code")
     first = not a.authenticator.exists()
     if first:
+        if call("/api/books")[0] != 200:
+            fail("someone without two-step sign-in did not get in with the emailed code")
+        print("ok  signed in without two-step sign-in")
+        body = call("/mfa")[2]
         shown = re.search(r"<code>([A-Z2-7 ]+)</code>", body)
         if not shown or "<svg" not in body:
-            fail("no authenticator to set up at the first sign-in")
+            fail("no authenticator to set up")
         kept = {"secret": shown.group(1).replace(" ", ""), "step": 0}
     else:
+        if call("/api/books")[0] != 401 or call("/api/session")[0] != 401:
+            fail("the API answered before the authenticator code")
+        print("ok  nothing is served before the authenticator code")
         kept = json.loads(a.authenticator.read_text(encoding="utf-8"))
         if "authenticator app" not in body or "<svg" in body:
             fail("the authenticator set up earlier was not asked for")

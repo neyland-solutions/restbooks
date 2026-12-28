@@ -32,8 +32,8 @@ services:
     environment:
       LEDGER_DATABASE_URL: postgresql://ledger:${POSTGRES_PASSWORD}@db:5432/ledger
       LEDGER_BASE_URL: ${LEDGER_BASE_URL:-http://localhost:8080}
-      # Encrypts authenticator secrets. Keep it: without it everyone must be reset and enroll again.
-      LEDGER_MFA_KEY: ${LEDGER_MFA_KEY:?Set LEDGER_MFA_KEY in .env (scripts/setup.sh makes one)}
+      # Two-step sign-in: encrypts authenticator secrets. Keep it: without it whoever turned that on must be reset.
+      LEDGER_MFA_KEY: ${LEDGER_MFA_KEY:-}
       LEDGER_PROXY_HOPS: ${LEDGER_PROXY_HOPS:-0}
       LEDGER_SESSION_HOURS: ${LEDGER_SESSION_HOURS:-}
       LEDGER_SESSION_IDLE_MINUTES: ${LEDGER_SESSION_IDLE_MINUTES:-}

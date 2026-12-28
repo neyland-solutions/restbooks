@@ -9,12 +9,12 @@ Two modes, decided once at start-up from the environment (Settings.from_env):
 - Hosted (LEDGER_NEON_AUTH_URL and LEDGER_BASE_URL set, or email codes or OpenID Connect): the sign-in page has "Sign in with Google" and a
   code sent by email. Neon's client in the browser does the trip to Google, or has the code sent and
   checked, then hands this server one short-lived token at /auth/neon. Whoever
-  signs in, by any of these ways, then enters a code from their authenticator app (mfa_http.py; no setting turns it
-  off), and only then does the session count. Every page and /api route needs such a session, and the firm and
+  signs in, by any of these ways, enters a code from their authenticator app if they turned
+  two-step sign-in on or the firm asks it of everyone (mfa_http.py), and only then does the session count. Every page and /api route needs such a session, and the firm and
   staff actor of a request are the session's.
 
 Anything in between refuses to start: a hosted database (LEDGER_DATABASE_URL) without sign-in, sign-in only
-partly set, no LEDGER_MFA_KEY, an address that is not https, running as a function without a database address.
+partly set, a LEDGER_MFA_KEY that is no key, an address that is not https, running as a function without a database address.
 
 A signed-in request uses one database connection: Hosted takes it from the pool to check the session, the
 endpoint uses the same one (core.Call), and Hosted gives it back when the response is done.
@@ -50,7 +50,7 @@ MCP_PATH = "/mcp"                   # the agent tool server over HTTP (mcp_http.
 CONNECTOR_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + MCP_PATH,
                    "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/token", "/oauth/revoke")
 MACHINE_PATHS = (MCP_PATH, "/oauth/register", "/oauth/token", "/oauth/revoke", feeds.WEBHOOK_PATH)    # posts that come from programs, not from pages
-MFA_PATHS = ("/mfa", "/mfa/check", "/mfa/enroll", "/mfa/leave")      # the code page (mfa_http.py): all a session reaches before its code
+MFA_PATHS = ("/mfa", "/mfa/check", "/mfa/enroll", "/mfa/off", "/mfa/leave")      # the code page (mfa_http.py): all a session that owes a code reaches
 OPEN_PATHS = ("/login", *MFA_PATHS, "/auth/neon", "/logout", UPKEEP_PATH, MCP_PATH,      # reachable without a session
               "/auth/email/start", "/auth/email/check", "/auth/oidc/start", "/auth/oidc/callback",
               feeds.WEBHOOK_PATH, *CONNECTOR_PATHS)
@@ -183,10 +183,11 @@ class Settings:
         if not hosts or any("/" in h or ":" in h or " " in h for h in hosts):
             raise ConfigError("LEDGER_CONNECTOR_HOSTS must be host names separated by commas, like claude.ai,claude.com.")
 
-        def needs_mfa_key():
-            """No hosted start without the key: every sign-in ends with an authenticator code."""
+        def check_mfa_key():
+            """Without a key the site runs and two-step sign-in is not offered; a broken one is a mistake, so say so now."""
             try:
-                mfa.key(env)
+                if mfa.offered(env):
+                    mfa.key(env)
             except CommandError as e:
                 raise ConfigError(str(e)) from None
 
@@ -205,7 +206,7 @@ class Settings:
             if not given["LEDGER_NEON_AUTH_URL"]:
                 raise ConfigError("Sign-in is only partly configured. Also set LEDGER_NEON_AUTH_URL, or " + OPEN_HOW + ".")
             address("LEDGER_NEON_AUTH_URL")
-            needs_mfa_key()
+            check_mfa_key()
             return cls(neon_auth_url=address("LEDGER_NEON_AUTH_URL").rstrip("/"), base_url=base, **common)
 
         # Email codes and OpenID Connect (either or both): nothing Neon about them.
@@ -240,7 +241,7 @@ class Settings:
             issuer = None
         if not (smtp or to_log or issuer):
             raise ConfigError("Sign-in is only partly configured. " + OPEN_HOW + ".")
-        needs_mfa_key()
+        check_mfa_key()
         return cls(base_url=base, smtp=smtp, codes_to_log=to_log, oidc_issuer=issuer, oidc_client_id=oidc["LEDGER_OIDC_CLIENT_ID"],
                    oidc_client_key=oidc[OIDC_NAMES[2]], oidc_label=oidc["LEDGER_OIDC_LABEL"] or "Sign in with single sign-on", **common)
 
@@ -363,7 +364,7 @@ def schema_behind(request, exc):
 
 
 def signed_in_as(token, idle_minutes) -> dict | None:
-    """Who a session token belongs to, or None. who["mfa_at"] None: they still have to enter their code."""
+    """Who a session token belongs to, or None. who["owes_code"]: they have to enter a code before it counts."""
     conn, who = _session(token, idle_minutes)
     if conn is not None:
         db.checkin(conn)
@@ -372,7 +373,7 @@ def signed_in_as(token, idle_minutes) -> dict | None:
 
 def _onward(who: dict, target: str) -> RedirectResponse:
     """From the sign-in page, for someone with a session: on to the code page, or to where they were going."""
-    return RedirectResponse(target if who["mfa_at"] is not None else mfa_url(target), 303)
+    return RedirectResponse(mfa_url(target) if who["owes_code"] else target, 303)
 
 
 async def read_form(request: Request) -> dict:
@@ -398,9 +399,10 @@ class Hosted:
     - Anything but the open paths needs a session whose staff member is still active. The check runs on
       every request, so signing out or a deactivated person takes effect at once. A write must also send
       the session's write token in X-Ledger-Token (the page gets it from /api/session).
-    - A session whose person has not entered their authenticator code yet is treated the same way as none: the API
-      answers 401 and a page sends them to /mfa. This is the one place that decides it, for /api, the consent page
-      of a connector, a bank link and every page added later.
+    - A session whose person owes a code (two-step sign-in is on for them or for the whole firm) and has not entered it
+      is treated the same way as none: the API answers 401 and a page sends them to /mfa. This is the one place that
+      decides it, for /api, the consent page of a connector, a bank link and every page added later. Connecting a bank
+      can need a code from everyone else as well: mfa.check_bank_link.
     - A read (GET, HEAD) runs on a connection the database has been told is read-only.
     - Until the database is seen to have every schema change this code needs (db.SCHEMA_EXPECTED), any
       request that would use it gets 503 (db.checkout; app.py answers the same for the open paths): a deploy
@@ -447,7 +449,7 @@ class Hosted:
                 here = path + (f"?{scope['query_string'].decode('latin-1')}" if scope.get("query_string") else "")
                 answer = RedirectResponse(login_url(here), 303)
             return await answer(scope, receive, send)
-        if who["mfa_at"] is None:
+        if who["owes_code"]:
             await run_in_threadpool(db.checkin, conn)
             if api_call or method not in ("GET", "HEAD"):
                 answer = _json({"error": "Enter the code from your authenticator app first.", "signed_out": True, "mfa_needed": True}, 401)
@@ -460,7 +462,8 @@ class Hosted:
             return await _json({"error": "This write did not carry the session token. Reload the page."}, 403)(scope, receive, send)
         # The endpoint uses this same connection (core.Call), so a request costs one checkout.
         scope["ledger"] = {"conn": conn, "firm_id": who["firm_id"], "actor_id": who["actor_id"], "firm_name": who["firm_name"],
-                           "staff": who["name"], "email": who["email"], "role": who["role"], "mfa_at": who["mfa_at"], "token": signin.csrf(token)}
+                           "staff": who["name"], "email": who["email"], "role": who["role"], "mfa_at": who["mfa_at"],
+                           "mfa_policy": who["mfa_policy"], "token": signin.csrf(token)}
         try:
             await self.app(scope, receive, send)
         except BaseException:
@@ -561,10 +564,10 @@ def routes(settings: Settings, verifier: "neonauth.Verifier | None", provider: "
             # The last step: find the staff member (nobody is created) and start a session.
             staff, reason, rows = signin.match_staff(c, verifier.issuer, subject, email)
             if staff is not None:
-                session = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes)
+                session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes), signin.owes_code(c, staff["id"])
         if staff is None:
             return refuse(request, reason, rows, email=email, subject=subject)
-        answer = _json({"next": mfa_url(target)})         # the session counts once its authenticator code is in
+        answer = _json({"next": mfa_url(target) if owes else target})       # owing a code, the session counts once it is in
         answer.set_cookie(settings.cookie, session, max_age=int(settings.session_hours * 3600), **settings.cookie_flags())
         return answer
 
@@ -741,8 +744,8 @@ def open_routes(settings: Settings, provider: "oidc_mod.Provider | None", mailer
 
     def signed_in(staff: dict, target: str) -> RedirectResponse:
         with db.pooled() as c:
-            session = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes)
-        answer = RedirectResponse(mfa_url(target), 303)       # the session counts once its authenticator code is in
+            session, owes = signin.open_session(c, staff, settings.session_hours, settings.idle_minutes), signin.owes_code(c, staff["id"])
+        answer = RedirectResponse(mfa_url(target) if owes else target, 303)     # owing a code, the session counts once it is in
         answer.headers["Cache-Control"] = "no-store"
         answer.set_cookie(settings.cookie, session, max_age=int(settings.session_hours * 3600), **settings.cookie_flags())
         return answer

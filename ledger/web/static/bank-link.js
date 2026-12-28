@@ -26,8 +26,8 @@
         status.textContent = 'This is already done: the bank is connected.';
         return;
       }
-      if (body.signed_out) {
-        window.location.reload();       // the sign-in page, and back here afterwards
+      if (body.signed_out || body.mfa_needed) {
+        window.location.reload();       // the sign-in or code page, and back here afterwards
         return;
       }
       status.textContent = body.error || 'That did not work. Reload the page and try again.';

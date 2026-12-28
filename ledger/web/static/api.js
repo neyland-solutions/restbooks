@@ -55,8 +55,10 @@ async function call(method, path, { params, body } = {}) {
     try {
       const data = await res.json();
       if (data && data.error) message = data.error;
+      // Hosted: this needs a code from an authenticator app (ledger/mfa.py). To the code page, and back here after.
+      if (data && data.mfa_needed) location.assign(`/mfa?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
       // Hosted: the session ended (signed out elsewhere, or idle too long). Back to the sign-in page.
-      if (res.status === 401 && data && data.signed_out) location.assign('/login');
+      else if (res.status === 401 && data && data.signed_out) location.assign('/login');
     } catch (e) { /* not JSON: keep the plain message */ }
     throw new ApiError(message, res.status);
   }

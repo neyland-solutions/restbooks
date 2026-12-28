@@ -1,13 +1,16 @@
-"""The code page every hosted sign-in ends on (/mfa): enroll an authenticator app the first time, enter its code every
-time after. The rules and the database side are in ledger/mfa.py; auth.Hosted sends a session here until it is done.
+"""The pages of two-step sign-in: set up an authenticator app, enter its code at sign-in, turn it off. The rules and
+the database side are in ledger/mfa.py. auth.Hosted sends a session that owes a code here until it is in; anyone else
+comes by the account menu, or because they want to connect a bank.
 
 Plain forms, no script, like the emailed-code pages (auth.open_routes). These paths are open to the guard because a
-session without its code reaches nothing else; each one looks up the session itself. The posts must come from a page of
+session that owes a code reaches nothing else; each one looks up the session itself. The posts must come from a page of
 this site (auth.Hosted checks the Origin of every write).
 
     GET  /mfa           the code form (?recovery=1: for a recovery code), or the QR code when nothing is set up yet
     POST /mfa/check     code, next
     POST /mfa/enroll    code, next; answers with the recovery codes, shown this once
+    GET  /mfa/off       ask for one more code to turn it off for oneself
+    POST /mfa/off       code
     POST /mfa/leave     give up: the session ends and the sign-in page opens
 """
 import html
@@ -66,16 +69,21 @@ def routes(settings: "auth.Settings") -> list[Route]:
             f'<p class="again"><a href="{esc(other)}">{"Use the authenticator app" if recovery else "Lost your phone? Use a recovery code"}</a></p>',
             leave_form()], message, status)
 
-    def enroll_page(token: str, email: str, target: str, message: str = "", status: int = 200):
+    def enroll_page(token: str, who: dict, target: str, message: str = "", status: int = 200):
+        everyone, banks = who["mfa_policy"] == "everyone", who["mfa_policy"] == "bank_links"
+        if not who["owes_code"] and not mfa.offered():
+            return render("Two-step sign-in", ['<a class="btn btn-primary" href="/">Back to RestBooks</a>'], mfa.NO_KEY, 503)
         with db.pooled() as c:
             secret = mfa.enrolling(c, token)
         if secret is None:
             return None
         text = mfa.secret_text(secret)
-        qr = segno.make(mfa.uri(secret, email or "", settings.host), error="m").svg_inline(scale=5, border=4)
+        qr = segno.make(mfa.uri(secret, who["email"] or "", settings.host), error="m").svg_inline(scale=5, border=4)
         return render("Set up two-step sign-in", [
-            '<p>RestBooks asks for a code from an authenticator app at every sign-in. Google Authenticator, Microsoft Authenticator, '
-            '1Password and others all work.</p>',
+            '<p>' + ("Your firm asks everyone for a code from an authenticator app at every sign-in. " if everyone else
+                     ("Connecting a bank needs this. " if banks else "")
+                     + "Once it is on, each of your sign-ins asks for a code from an authenticator app. ")
+            + 'Google Authenticator, Microsoft Authenticator, 1Password and others all work.</p>',
             '<ol class="mfa-steps"><li>In the app, add an account and scan this code.</li>',
             f'<li class="mfa-qr" role="img" aria-label="QR code for your authenticator app">{qr}</li>',
             '<li>Type the 6-digit code the app shows.</li></ol>',
@@ -84,7 +92,19 @@ def routes(settings: "auth.Settings") -> list[Route]:
             '<form class="code" method="post" action="/mfa/enroll">'
             f'<input type="hidden" name="next" value="{esc(target)}">' + code_input("6-digit code from the app")
             + '<button class="btn btn-primary" type="submit">Turn on and continue</button></form>',
-            leave_form()], message, status)
+            '<p class="again">Apps you connected to RestBooks, such as Claude, will ask you to allow them again.</p>',
+            leave_form() if who["owes_code"] else '<p class="again"><a href="/">Not now</a></p>'], message, status)
+
+    def off_page(who: dict, message: str = "", status: int = 200) -> HTMLResponse:
+        if who["mfa_policy"] == "everyone":
+            return render("Two-step sign-in", ['<a class="btn btn-primary" href="/">Back to RestBooks</a>'],
+                          "Your firm asks for two-step sign-in from everyone, so it cannot be turned off here.", 403)
+        return render("Turn off two-step sign-in", [
+            '<p>Your sign-ins will no longer ask for a code, and your recovery codes stop working.'
+            + (' To connect a bank you will have to set it up again.' if who["mfa_policy"] == "bank_links" else '') + '</p>',
+            '<form class="code" method="post" action="/mfa/off">' + code_input("6-digit code from your authenticator app, or a recovery code", True)
+            + '<button class="btn btn-primary" type="submit">Turn off</button></form>',
+            '<p class="again"><a href="/">Keep it on</a></p>'], message, status)
 
     def unreadable(e: CommandError) -> HTMLResponse:
         logging.getLogger("ledger.mfa").error("an authenticator could not be checked: %s", e)
@@ -109,7 +129,7 @@ def routes(settings: "auth.Settings") -> list[Route]:
         if who["mfa_at"] is not None:
             return go(target)
         try:
-            enrolling = enroll_page(token, who["email"], target, message, status)
+            enrolling = enroll_page(token, who, target, message, status)
         except CommandError as e:
             return unreadable(e)
         return enrolling or code_page(target, message, bool(request.query_params.get("recovery")), status)
@@ -138,7 +158,7 @@ def routes(settings: "auth.Settings") -> list[Route]:
                 outcome, session, codes = mfa.enroll(c, token, data.get("code", "")[:40])
             if outcome == "wrong":
                 who = auth.signed_in_as(token, settings.idle_minutes)
-                return (who and enroll_page(token, who["email"], target, WRONG, 400)) or go(auth.mfa_url(target))
+                return (who and enroll_page(token, who, target, WRONG, 400)) or go(auth.mfa_url(target))
         except CommandError as e:
             return unreadable(e)
         if outcome != "ok":
@@ -148,6 +168,30 @@ def routes(settings: "auth.Settings") -> list[Route]:
             'print them or keep them in a password manager, not on the same phone.</p>',
             '<ul class="mfa-codes">' + "".join(f"<li><code>{esc(code)}</code></li>" for code in codes) + "</ul>",
             f'<a class="btn btn-primary" href="{esc(target)}">I saved them, continue</a>']), session)
+
+    def off(request: Request, data: dict | None = None):
+        """The page (data None), or the code handed in."""
+        token = request.cookies.get(settings.cookie)
+        who = auth.signed_in_as(token, settings.idle_minutes)
+        if who is None or who["owes_code"]:
+            return go(auth.login_url())
+        if who["mfa_at"] is None:
+            return go("/")                      # it is not on
+        if data is None:
+            return off_page(who)
+        try:
+            with db.pooled() as c:
+                outcome = mfa.turn_off(c, token, data.get("code", "")[:40])
+        except CommandError as e:
+            return unreadable(e)
+        if outcome == "ok":
+            return render("Two-step sign-in is off", ['<p>You can turn it on again from the account menu.</p>',
+                                                      '<a class="btn btn-primary" href="/">Back to RestBooks</a>'])
+        if outcome == "ended":
+            return ended(ENDED)
+        if outcome in ("wrong", "locked"):
+            return off_page(who, WRONG if outcome == "wrong" else LOCKED, 400 if outcome == "wrong" else 429)
+        return off_page(who) if outcome == "required" else go("/")
 
     def leave(request: Request):
         with db.pooled() as c:
@@ -165,8 +209,12 @@ def routes(settings: "auth.Settings") -> list[Route]:
     async def enroll_route(request: Request):
         return await run_in_threadpool(enroll, request, await auth.read_form(request))
 
+    async def off_route(request: Request):
+        return await run_in_threadpool(off, request, await auth.read_form(request) if request.method == "POST" else None)
+
     async def leave_route(request: Request):
         return await run_in_threadpool(leave, request)
 
     return [Route("/mfa", show_route, methods=["GET"]), Route("/mfa/check", check_route, methods=["POST"]),
-            Route("/mfa/enroll", enroll_route, methods=["POST"]), Route("/mfa/leave", leave_route, methods=["POST"])]
+            Route("/mfa/enroll", enroll_route, methods=["POST"]), Route("/mfa/off", off_route, methods=["GET", "POST"]),
+            Route("/mfa/leave", leave_route, methods=["POST"])]

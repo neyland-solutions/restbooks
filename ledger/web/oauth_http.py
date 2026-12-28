@@ -9,7 +9,7 @@ How it goes, as the MCP authorization spec has it:
    /.well-known/oauth-authorization-server.
 3. It registers at /oauth/register and gets a client_id. That grants nothing.
 4. It sends the person's browser to /oauth/authorize. That page needs a session like any other, so someone not
-   signed in goes through /login and their authenticator code first and comes back. The page says which client is asking, who they are
+   signed in goes through /login (and their authenticator code, with two-step sign-in on) first and comes back. The page says which client is asking, who they are
    signed in as, and where they will be sent; Allow posts to /oauth/allow from the page (a write, so it must
    carry the session's write token, as every write from the screens does) and the browser goes back to the
    client with a code.

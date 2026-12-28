@@ -349,6 +349,13 @@ function topKeyNow() {
   return `${level}:${book ? `${book.id}:${book.name}` : ''}:${books.length}:${api.book() ? 1 : 0}`;
 }
 
+// Two-step sign-in, each person's own (hosted): the pages are the server's (ledger/web/mfa_http.py).
+function twoStepItem(t) {
+  if (!t || (!t.offered && !t.on)) return [];
+  if (!t.on) return [{ label: 'Turn on two-step sign-in', icon: 'gear', onClick: () => location.assign('/mfa') }];
+  return t.policy === 'everyone' ? [] : [{ label: 'Turn off two-step sign-in', icon: 'gear', onClick: () => location.assign('/mfa/off') }];
+}
+
 function drawTopbar() {
   const s = api.session();
   const book = level === 'client' ? api.book() : null;
@@ -366,6 +373,7 @@ function drawTopbar() {
       ...(api.book() ? [{ label: 'Settings', icon: 'gear', href: href('settings') }] : []),
       { label: 'Firm settings', icon: 'gear', href: href('firm-settings') },
       ...(isAdmin() ? [{ label: 'Manage users', icon: 'team', href: href('users') }] : []),
+      ...twoStepItem(s.two_step),
       ...(s.hosted ? ['divider', { label: 'Sign out', onClick: () => api.signOut() }] : [])], { align: 'right' });
   });
   fill(topbar,

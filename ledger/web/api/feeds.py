@@ -4,8 +4,9 @@ Every call here goes to ledger/feeds.py as the feed tools in ledger/server.py do
 default); for the ones that reach Plaid itself (opening a link, finishing links, removing a connection) the dry run
 asks Plaid for nothing, so nothing outside the database changes either.
 
-Opening a link is the only way to a Plaid address. On the hosted site it takes a session that has entered its
-authenticator code, as every route here does (auth.Hosted); the agent tools get the request, not the address.
+Opening a link is the only way to a Plaid address; the agent tools get the request, not the address. On the hosted site
+asking for one, opening it and reconnecting take a session that entered an authenticator code, unless the firm's setting
+is "optional" (mfa.check_bank_link).
 
     GET  /bank/feeds                          feeds.list_feeds
     POST /bank/feeds/link                     ask for a bank to be connected (feeds.start_link)
@@ -18,9 +19,14 @@ authenticator code, as every route here does (auth.Hosted); the agent tools get 
     POST /bank/feeds/{feed}/remove            (feeds.remove_feed)
 """
 from ..core import get, post
-from ... import feeds
+from ... import feeds, mfa
 
 routes = []
+
+
+def _may_link(c):
+    if c.site.hosted:
+        mfa.check_bank_link(c.mfa_at, c.mfa_policy)
 
 
 def _direct(c, fn, *args):
@@ -37,11 +43,13 @@ def list_feeds(c):
 
 @post(routes, "/api/books/{book}/bank/feeds/link")
 def start_link(c):
+    _may_link(c)
     return _direct(c, feeds.start_link)
 
 
 @post(routes, "/api/books/{book}/bank/feeds/links/{id}/open")
 def open_link(c):
+    _may_link(c)
     return _direct(c, feeds.open_link, c.path["id"])
 
 
@@ -67,6 +75,7 @@ def sync(c):
 
 @post(routes, "/api/books/{book}/bank/feeds/{feed}/reconnect")
 def reconnect(c):
+    _may_link(c)
     return _direct(c, feeds.start_reconnect, c.path["feed"])
 
 

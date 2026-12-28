@@ -721,7 +721,7 @@ def _bank_link(book_id, made: dict) -> dict:
 @refusing
 def start_bank_link(book: str, dry_run: bool = True) -> dict:
     """Make a link to connect a bank to this book. Give the person open_at: a staff member opens it, signs in to
-    RestBooks with their authenticator code, and goes on to Plaid's page (made then, open for 30 minutes) to log in to
+    RestBooks (with an authenticator code, unless the firm turned that off), and goes on to Plaid's page (made then, open for 30 minutes) to log in to
     the bank; nobody types a bank login into RestBooks. It is for staff only and does nothing for a client. Without
     open_at (books on this computer) url is Plaid's page. Then check_bank_links. The link stays open for seven days. A
     hosted server normally saves a finished link by itself; elsewhere check within six hours of the person finishing,

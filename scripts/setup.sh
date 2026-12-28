@@ -33,7 +33,7 @@ if [ ! -f "$settings" ]; then
   chmod 600 "$settings"
   echo "Made $settings with a random database password. Keep it; never commit it."
 fi
-# The key every sign-in's authenticator secret is encrypted with. Added once, also to a settings file from before it.
+# The key authenticator secrets are encrypted with (two-step sign-in). Added once, also to a settings file from before it.
 if ! grep -q '^LEDGER_MFA_KEY=.' "$settings"; then
   key=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
   kept=$(grep -v '^LEDGER_MFA_KEY=' "$settings")
@@ -50,4 +50,4 @@ echo "Ready: ${url:-http://localhost:8080}"
 if grep -q '^LEDGER_EMAIL_CODES_TO_LOG=1' "$settings"; then
   echo "Sign in with $email. The code is in the app's log:  docker compose logs app | grep 'Sign-in code'"
 fi
-echo "The first sign-in then sets up an authenticator app on your phone; every sign-in asks for its code."
+echo "Two-step sign-in is off until you turn it on: account menu, top right. Firm settings says who needs it."

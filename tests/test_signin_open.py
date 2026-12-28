@@ -16,7 +16,6 @@ from starlette.testclient import TestClient
 from ledger import commands as cmd, db, signin, upkeep
 from ledger.web import auth, mail
 from ledger.web.app import create_app
-from test_signin import enter_code  # noqa: F401
 
 SITE = "https://books.made-up.invalid"
 ISSUER = "https://id.made-up.invalid"
@@ -178,9 +177,7 @@ def test_a_code_by_email_signs_a_staff_member_in(site, conn):
     code = site["mail"].last(a["email"])
     assert conn.execute("select count(*) from signin_code where code_hash like %s", (f"%{code}%",)).fetchone()[0] == 0     # only a hash is kept
     r = post(site, "/auth/email/check", {"email": a["email"], "code": code, "next": "/books"})
-    assert r.status_code == 303 and r.headers["location"] == "/mfa?next=%2Fbooks" and "__Host-ledger_session" in r.headers["set-cookie"]
-    assert signed_in(site) is None                          # the code from the authenticator is still to come
-    assert 'href="/books"' in enter_code(site["browser"], a["email"], next="/books").text
+    assert r.status_code == 303 and r.headers["location"] == "/books" and "__Host-ledger_session" in r.headers["set-cookie"]
     who = signed_in(site)
     assert who and who["staff"] == "Avocet Preparer"
     # Good once.
@@ -261,8 +258,7 @@ def test_openid_signs_a_staff_member_in_and_links_the_account(site, conn):
     a, idp = site["a"], site["idp"]
     code, state = idp.authorize(start(site, next="/reports"), "sub-avocet", a["email"])
     r = site["browser"].get("/auth/oidc/callback", params={"code": code, "state": state})
-    assert r.status_code == 303 and r.headers["location"] == "/mfa?next=%2Freports" and signed_in(site) is None
-    enter_code(site["browser"], a["email"])
+    assert r.status_code == 303 and r.headers["location"] == "/reports"
     assert signed_in(site)["staff"] == "Avocet Preparer"
     assert idp.token_posts[-1]["code_verifier"][0] and idp.token_posts[-1]["redirect_uri"] == [SITE + "/auth/oidc/callback"]
     linked = conn.execute("select signin_issuer, signin_subject from actor where id = %s", (a["staff"],)).fetchone()

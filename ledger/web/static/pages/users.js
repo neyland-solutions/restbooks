@@ -21,7 +21,7 @@ const ROLE = { admin: 'Admin', staff: 'Staff' };
 const roleHint = (r) => (r === 'admin' ? 'Works on every client, and sees and changes users' : 'Works on every client; cannot see or change users');
 const statusHint = (s) => (!s.active ? 'Cannot sign in' : !s.email ? 'Cannot sign in until an email is set: use Edit' : s.linked ? 'Has signed in' : 'Has not signed in yet');
 
-function addUser(hosted, onSaved) {
+function addUser(hosted, everyone, onSaved) {
   const name = input({ placeholder: 'First and last name', autocomplete: 'off' });
   const email = input({ type: 'email', placeholder: 'name@example.com', autocomplete: 'off' });
   const role = select([['staff', 'Staff'], ['admin', 'Admin']], 'staff');
@@ -47,7 +47,7 @@ function addUser(hosted, onSaved) {
     onSaved: (r, p) => {
       const as = p.role === 'admin' ? ' as an admin' : '';
       toast(hosted
-        ? `${p.name} added${as}. They sign in at this site as ${p.email.toLowerCase()} and set up an authenticator app the first time. Nothing is emailed: send them the address.`
+        ? `${p.name} added${as}. They sign in at this site as ${p.email.toLowerCase()}${everyone ? ' and set up an authenticator app the first time' : ''}. Nothing is emailed: send them the address.`
         : `${p.name} added${as}. They sign in to the hosted site as ${p.email.toLowerCase()}.`, { ms: 8000 });
       onSaved();
     },
@@ -114,18 +114,19 @@ async function resetLink(s, onSaved) {
 
 async function resetMfa(s, onSaved) {
   const yes = await confirmDialog({ title: `Reset ${s.name}'s authenticator?`,
-    message: `For someone who lost their phone and their recovery codes. Make sure it is really ${s.name} asking. Their open sessions and connected apps end, and they set up a new authenticator at their next sign-in.`,
+    message: `For someone who lost their phone and their recovery codes. Make sure it is really ${s.name} asking. Their open sessions and connected apps end, and two-step sign-in is off for them until they set it up again.`,
     confirmLabel: 'Reset authenticator', danger: true });
   if (!yes) return;
   try {
     await api.post('/api/firm/staff/reset-mfa', { name: s.name, dry_run: false });
-    toast(`${s.name}'s authenticator was reset. They set up a new one at their next sign-in.`);
+    toast(`${s.name}'s authenticator was reset. They can set up a new one after they sign in.`);
     onSaved();
   } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
 export async function render(el, ctx) {
   const hosted = !!ctx.session.hosted;
+  const everyone = hosted && ctx.session.two_step.policy === 'everyone';     // the firm asks for a code at every sign-in
   const holder = h('div');
   const count = h('div', { class: 'mu-count' });
   const search = input({ type: 'search', placeholder: 'Search...', 'aria-label': 'Search users' });
@@ -164,8 +165,8 @@ export async function render(el, ctx) {
         { key: 'name', label: 'Name', render: (s) => [s.name, s.me ? h('span', { class: 'muted' }, ' (you)') : null] },
         { key: 'email', label: 'Email', render: (s) => s.email || '--' },
         { key: 'status', label: 'Status', width: '14%', value: statusOf, render: (s) => h('span', { title: statusHint(s) }, statusOf(s)) },
-        { key: 'mfa', label: 'Two-step sign-in', width: '14%', value: (s) => (s.mfa ? 'On' : 'Not set up'),
-          render: (s) => h('span', { title: s.mfa ? 'Has an authenticator app set up' : 'Sets up an authenticator app at the next sign-in' }, s.mfa ? 'On' : 'Not set up') },
+        { key: 'mfa', label: 'Two-step sign-in', width: '14%', value: (s) => (s.mfa ? 'On' : 'Off'),
+          render: (s) => h('span', { title: s.mfa ? 'Each sign-in asks for a code from their authenticator app' : everyone ? 'Sets up an authenticator app at the next sign-in' : 'They can turn it on from their account menu' }, s.mfa ? 'On' : 'Off') },
         { key: 'role', label: 'Role', width: '14%', value: (s) => ROLE[s.role] || s.role, render: (s) => h('span', { title: roleHint(s.role) }, ROLE[s.role] || s.role) },
         { key: 'action', label: 'Action', align: 'right', width: '160px', sortable: false, render: (s) => {
           const caret = h('button', { type: 'button', class: 'mu-caret', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `More for ${s.name}`,
@@ -181,7 +182,7 @@ export async function render(el, ctx) {
     showCount();
   });
 
-  const openAdd = () => addUser(hosted, draw);
+  const openAdd = () => addUser(hosted, everyone, draw);
   search.addEventListener('input', () => { if (grid) { grid.setFilter(search.value); showCount(); } });
   add(el,
     h('div', { class: 'mu' },

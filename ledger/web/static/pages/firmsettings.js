@@ -1,9 +1,18 @@
-// Firm settings: what belongs to the firm, not to one client. For now the firm's logo, shown in the top left corner
-// of every page (GET /api/firm/logo; set_firm_logo and remove_firm_logo, the tools of the same names).
+// Firm settings: what belongs to the firm, not to one client.
+//   Firm logo          shown in the top left corner of every page (GET /api/firm/logo; set_firm_logo and
+//                      remove_firm_logo, the tools of the same names)
+//   Two-step sign-in   where a code from an authenticator app is needed (POST /api/firm/two-step; ledger/mfa.py). Hosted
+//                      and admins only. No agent tool does it, on purpose; python -m ledger staff --two-step does.
 
 import { api } from '/static/api.js';
-import { h, add, fill, card, pageHeader, button, toast, load, confirmDialog, fmtDateTime } from '/static/ui.js';
+import { h, add, fill, card, pageHeader, button, toast, load, confirmDialog, fmtDateTime, plural } from '/static/ui.js';
 import { setLogo } from '/static/app.js';
+
+const TWO_STEP = [
+  ['optional', 'Nobody has to', 'Each person can turn it on for themselves.'],
+  ['bank_links', 'To connect a bank', 'Anyone who connects or reconnects a bank sets it up first. For everyone else it is their choice.'],
+  ['everyone', 'Everyone, at every sign-in', 'Each person sets it up at their next sign-in, and nobody can turn it off.'],
+];
 
 export const title = 'Firm settings';
 
@@ -69,7 +78,42 @@ export async function render(el, ctx) {
     });
   }
 
+  // The server wants a session that entered a code for any change: it answers "set one up first" otherwise, and
+  // api.js opens that page.
+  function twoStepCard() {
+    let now = s.two_step.policy;
+    const radios = TWO_STEP.map(([value, label, hint]) => {
+      const radio = h('input', { type: 'radio', name: 'two-step', value });
+      radio.checked = value === now;
+      return h('label', { class: 'two-step-choice' }, radio, h('span', null, h('strong', null, label), h('span', { class: 'muted' }, hint)));
+    });
+    const inputs = radios.map((r) => r.querySelector('input'));
+    const reset = () => inputs.forEach((r) => { r.checked = r.value === now; });
+    const save = button('Save', { kind: 'primary', onClick: async () => {
+      const policy = inputs.find((r) => r.checked).value;
+      if (policy === now) { toast('That is the setting now.', { kind: 'info' }); return; }
+      save.disabled = true;
+      try {
+        const seen = (await api.post('/api/firm/two-step', { policy, dry_run: true })).would_return;
+        const ok = policy !== 'everyone' || await confirmDialog({ title: 'Ask everyone for a code?',
+          message: `${plural(seen.people_without, 'person has', 'people have')} no authenticator app set up. Their open sessions stop until they set one up, and so do the apps they connected, such as Claude.`, confirmLabel: 'Ask everyone' });
+        if (ok) {
+          await api.post('/api/firm/two-step', { policy, dry_run: false });
+          now = policy;
+          s.two_step.policy = policy;
+          toast('Two-step sign-in setting saved.');
+        } else reset();
+      } catch (e) { toast(e.message, { kind: 'error' }); reset(); }
+      save.disabled = false;
+    } });
+    return card('Two-step sign-in', h('div', null,
+      h('p', null, 'A code from an authenticator app after signing in. Who needs one?'),
+      h('div', { role: 'radiogroup', 'aria-label': 'Who needs two-step sign-in' }, radios),
+      s.two_step.offered ? null : h('p', { class: 'muted' }, 'It cannot be used on this site yet: whoever runs the site sets LEDGER_MFA_KEY first.'),
+      h('div', { class: 'logo-actions' }, save)), { class: 'span-8' });
+  }
+
   fill(el, pageHeader({ title: 'Firm settings', subtitle: s.firm }),
-    h('div', { class: 'dash' }, card('Firm logo', logoBody, { class: 'span-8' })));
+    h('div', { class: 'dash' }, card('Firm logo', logoBody, { class: 'span-8' }), s.hosted && s.role === 'admin' ? twoStepCard() : null));
   drawLogo();
 }

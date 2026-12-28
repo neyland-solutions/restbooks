@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from starlette.responses import Response
 
 from ..core import get, post
-from ... import bank, commands as cmd, feeds, package, queries, recon, reports
+from ... import bank, commands as cmd, feeds, mfa, package, queries, recon, reports
 from ...errors import CommandError
 
 routes = []
@@ -19,6 +19,8 @@ def session(c):
     logo = queries.firm_logo(c.conn, c.firm_id)
     return {"product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "role": c.role, "token": c.token, "today": date.today(),
             "data_home": c.site.data_home, "hosted": c.site.hosted,
+            # Two-step sign-in (hosted): can it be turned on here, did this session enter a code, and where the firm needs one.
+            "two_step": {"offered": mfa.offered(), "on": c.mfa_at is not None, "policy": c.mfa_policy} if c.site.hosted else None,
             "logo": int(logo["updated_at"].timestamp()) if logo else None}
 
 

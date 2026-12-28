@@ -14,7 +14,8 @@ For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL wh
     python -m ledger staff --firm "<firm name>" --name "<person>" --email <address>     add a staff member, or set their sign-in email
     python -m ledger staff --firm "<firm name>" --name "<person>" --off                 turn a staff member off (--on: back on)
     python -m ledger staff --firm "<firm name>" --name "<person>" --reset-link          forget the account linked at their first sign-in
-    python -m ledger staff --firm "<firm name>" --name "<person>" --reset-mfa           lost phone and recovery codes: they set up a new authenticator
+    python -m ledger staff --firm "<firm name>" --name "<person>" --reset-mfa           lost phone and recovery codes: they can set up a new authenticator
+    python -m ledger staff --firm "<firm name>" --two-step optional|bank-links|everyone  where a code from an authenticator is needed (ledger/mfa.py)
     python -m ledger staff --firm "<firm name>" --name "<person>" --role admin          make them an admin (--role staff: not)
     python -m ledger staff --firm "<firm name>"                                         list staff and their sign-in emails
     python -m ledger mfa-key                                   print a new LEDGER_MFA_KEY to keep with the other secrets
@@ -98,6 +99,16 @@ def _hosting(a, conn) -> int:
     firm_id = _existing_firm(conn, a.firm)
     cli = cmd.add_actor(conn, firm_id, "system", "cli")
     if a.cmd == "staff":
+        if a.two_step:
+            if a.name:
+                raise CommandError("--two-step is for the whole firm: give it without --name.")
+            done = mfa.set_policy(conn, firm_id, cli, a.two_step, via="cli")
+            print({"optional": "Two-step sign-in is each person's choice, and nothing needs a code.",
+                   "bank_links": "Two-step sign-in is each person's choice; connecting a bank needs a code.",
+                   "everyone": "Everyone needs a code at every sign-in."}[done["policy"]]
+                  + (f" {done['people_without']} of the people who sign in have no authenticator yet." if done["policy"] != "optional" else "")
+                  + (" The site must have LEDGER_MFA_KEY set." if done["policy"] == "everyone" else ""))
+            return 0
         if a.name:
             if not (a.email or a.off or a.on or a.reset_link or a.role or a.reset_mfa):
                 raise CommandError("Give --email, --off, --on, --reset-link, --reset-mfa or --role.")
@@ -105,7 +116,7 @@ def _hosting(a, conn) -> int:
                 if a.email or a.off or a.on or a.reset_link or a.role:
                     raise CommandError("Give --reset-mfa on its own.")
                 done = mfa.reset(conn, firm_id, cli, a.name, via="cli")
-                print(f"{done['name']}: authenticator reset. They set up a new one at their next sign-in. "
+                print(f"{done['name']}: authenticator reset. Two-step sign-in is off for them until they set up a new one. "
                       f"{done['sessions_ended']} session(s) and {done['connectors_ended']} connector(s) ended.")
                 return 0
             row = cmd.set_staff_signin(conn, firm_id, cli, a.name, email=a.email, active=False if a.off else True if a.on else None,
@@ -115,7 +126,7 @@ def _hosting(a, conn) -> int:
             return 0
         for s in signin.staff_list(conn, firm_id):
             print(f"{s['name']}: {s['email'] or '(no sign-in email)'}, {s['role']}{'' if s['active'] else ', turned off'}"
-                  f"{', account linked' if s['linked'] else ''}, {'authenticator set up' if s['mfa'] else 'no authenticator yet'}, {s['sessions']} open session(s)")
+                  f"{', account linked' if s['linked'] else ''}, {'two-step sign-in on' if s['mfa'] else 'two-step sign-in off'}, {s['sessions']} open session(s)")
         return 0
     if a.action == "create":
         held = _token_file(a.token_file) if a.token_file else None
@@ -311,7 +322,9 @@ def main(argv):
     turn.add_argument("--off", action="store_true", help="turn the staff member off: their sessions end and they cannot sign in")
     turn.add_argument("--on", action="store_true", help="turn them back on")
     p.add_argument("--reset-link", action="store_true", help="forget the account linked at their first sign-in (their sessions end; the next sign-in links afresh)")
-    p.add_argument("--reset-mfa", action="store_true", help="forget their authenticator and recovery codes: sessions and connectors end, and they set up a new one")
+    p.add_argument("--reset-mfa", action="store_true", help="forget their authenticator and recovery codes: sessions and connectors end, and they can set up a new one")
+    p.add_argument("--two-step", choices=("optional", "bank-links", "everyone"), help="for the whole firm: who needs an authenticator code. "
+                   "optional: only people who turned it on; bank-links: also anyone connecting a bank; everyone: at every sign-in")
     p.add_argument("--role", choices=("admin", "staff"), help="admin: may see and change the firm's users; staff: may not")
     p = sub.add_parser("agent", help="agents that may use /mcp on the hosted app")
     p.add_argument("action", choices=("create", "list", "revoke"))

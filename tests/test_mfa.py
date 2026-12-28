@@ -1,6 +1,7 @@
-"""The authenticator code every hosted sign-in ends with (ledger/mfa.py, ledger/web/mfa_http.py): a session without it
-is refused everywhere, how a person enrolls and recovers, the limits on guessing, resets, and what it means for
-connectors and bank links. Made-up people and data only."""
+"""The authenticator code of two-step sign-in (ledger/mfa.py, ledger/web/mfa_http.py): a session that owes one is
+refused everywhere, how a person enrolls and recovers, the limits on guessing, resets, and what it means for
+connectors and bank links. The firms here ask everyone for a code; turning it on by choice is in test_mfa_optional.py.
+Made-up people and data only."""
 import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -21,6 +22,13 @@ COOKIE = "__Host-ledger_session"
 HERE = {"origin": SITE}
 
 
+@pytest.fixture(autouse=True)
+def everyone(request, conn):
+    if "site" in request.fixturenames:
+        s = request.getfixturevalue("site")
+        conn.execute("update firm set mfa_policy = 'everyone' where id in (%s, %s)", (s["a"]["firm"], s["b"]["firm"]))
+
+
 def half(s, who="a", browser=None):
     """A browser whose person has signed in with Google and not entered a code yet."""
     browser = browser or s["new_browser"]()
@@ -31,7 +39,8 @@ def half(s, who="a", browser=None):
 
 def enroll(s, who="a"):
     """Enroll a person: (browser, secret, recovery codes)."""
-    browser = half(s, who)
+    browser = s["new_browser"]()
+    assert hand_in(s, s["neon"].token(s[who]["user"]), browser).status_code == 200
     secret = shown_secret(browser.get("/mfa"))
     r = browser.post("/mfa/enroll", data={"code": app_code(secret)}, headers=HERE)
     assert r.status_code == 200, r.text
@@ -61,8 +70,8 @@ def test_codes_match_the_standards_own_examples():
         assert mfa.code_at(secret, when // mfa.STEP_SECONDS) == code
 
 
-@pytest.mark.parametrize("value, says", [("", "LEDGER_MFA_KEY is not set"), ("too-short", "32 random bytes"), ("!" * 43, "32 random bytes")])
-def test_the_hosted_app_does_not_start_without_a_good_key(value, says):
+@pytest.mark.parametrize("value, says", [("too-short", "32 random bytes"), ("!" * 43, "32 random bytes")])
+def test_the_hosted_app_does_not_start_with_a_broken_key(value, says):
     for env in (HOSTED, {"LEDGER_BASE_URL": "http://localhost:8775", "LEDGER_EMAIL_CODES_TO_LOG": "1"}):
         with pytest.raises(auth.ConfigError, match=says):
             auth.Settings.from_env({**env, "LEDGER_MFA_KEY": value})
@@ -81,10 +90,12 @@ def test_a_secret_opens_only_for_its_person_and_with_its_key(monkeypatch):
 
 # ---- a session without its code
 
-@pytest.mark.parametrize("enrolled_before", (False, True))
-def test_a_session_without_its_code_is_refused_by_every_route(conn, site, two, enrolled_before):  # noqa: F811
-    """Every route of the app, by every method, with real ids, the session's cookie and its own right write token."""
+@pytest.mark.parametrize("asked, enrolled_before", [("everyone", False), ("everyone", True), ("bank_links", True), ("optional", True)])
+def test_a_session_without_its_code_is_refused_by_every_route(conn, site, two, asked, enrolled_before):  # noqa: F811
+    """Every route of the app, by every method, with real ids, the session's cookie and its own right write token: when
+    the firm asks everyone for a code, and when only the person turned it on."""
     a, _ = two
+    conn.execute("update firm set mfa_policy = %s where id = %s", (asked, a["firm"]))
     if enrolled_before:
         enroll(site)
     http = half(site)
