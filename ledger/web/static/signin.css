@@ -38,7 +38,7 @@ body.signin.returning .signin-wait { display: block; position: fixed; inset: 0; 
 #open-signin .signin-link { border: 0; background: none; padding: 0; color: var(--muted); font-size: 13px; cursor: pointer; text-decoration: underline; }
 .mfa-steps { list-style-position: inside; padding: 0; margin: 14px 0 0; text-align: left; font-size: 14px; }
 .mfa-steps .mfa-qr { list-style: none; counter-increment: list-item 0; text-align: center; margin: 6px 0; }
-.mfa-qr svg { max-width: 100%; height: auto; background: #fff; }
+.mfa-qr svg { display: block; width: 100%; height: auto; background: #fff; }   /* scales by its viewBox: a long address makes a bigger code */
 .mfa-key { margin-top: 10px; text-align: left; font-size: 13px; color: var(--muted); }
 .mfa-key code { user-select: all; overflow-wrap: anywhere; color: var(--text); font-size: 14px; }
 .mfa-codes { list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 14px; margin: 14px 0; border: 1px solid var(--line); border-radius: 8px; }

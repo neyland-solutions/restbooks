@@ -78,7 +78,7 @@ def routes(settings: "auth.Settings") -> list[Route]:
         if secret is None:
             return None
         text = mfa.secret_text(secret)
-        qr = segno.make(mfa.uri(secret, who["email"] or "", settings.host), error="m").svg_inline(scale=5, border=4)
+        qr = segno.make(mfa.uri(secret, who["email"] or "", settings.host), error="m").svg_inline(scale=5, border=4, omitsize=True)
         return render("Set up two-step sign-in", [
             '<p>' + ("Your firm asks everyone for a code from an authenticator app at every sign-in. " if everyone else
                      ("Connecting a bank needs this. " if banks else "")

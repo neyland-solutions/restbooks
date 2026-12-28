@@ -178,6 +178,7 @@ def test_enrolling_shows_a_qr_code_and_recovery_codes_once_and_changes_the_sessi
     a, http = site["a"], half(site)
     page = http.get("/mfa", params={"next": "/#/reports"})
     assert page.status_code == 200 and "<svg" in page.text and "<script" not in page.text and page.headers["cache-control"] == "no-store"
+    assert re.search(r'<svg [^>]*viewBox="0 0 \d+ \d+"', page.text) and not re.search(r"<svg [^>]*width=", page.text)   # it scales: a cut-off code cannot be scanned
     secret, before = shown_secret(page), http.cookies.get(COOKIE)
     assert shown_secret(http.get("/mfa")) == secret                 # loading it again keeps what was scanned
     assert shown_secret(half(site).get("/mfa")) != secret           # another browser gets its own
