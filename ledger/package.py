@@ -259,31 +259,36 @@ def readiness(conn, book_id, end: date) -> dict:
     return {"not_reconciled_through_month_end": behind, "bank_lines_in_inbox": inbox, "ready": not behind and not inbox}
 
 
+@reports.consistent_read
+def _statement(conn, firm_id, book_id, month, by_class, by_provider, split_overhead):
+    """Collect every section and the accompanying checks before rendering or writing a file."""
+    b = _book(conn, firm_id, book_id)
+    start, end = _month(month)
+    ystart = reports.fy_start(b["fiscal_year_start_month"], end)
+    bs = reports.balance_sheet(conn, firm_id, b["id"], end)
+    pl = reports._statement_pl(conn, b["id"], start, ystart, end)
+    if not bs["balanced"]:
+        raise CommandError(f"The balance sheet at {end} does not balance; nothing was built.")
+    if bs["net_income_cents"] != pl["totals"]["Net Income"][-1]:
+        raise CommandError(f"The balance sheet's net income ({_money(bs['net_income_cents'])}) is not the P&L's year to date "
+                           f"({_money(pl['totals']['Net Income'][-1])}); nothing was built.")
+    firm = conn.execute("select name from firm where id = %s", (firm_id,)).fetchone()[0]
+    cls = reports.profit_loss(conn, firm_id, b["id"], ystart, end, by="class") if by_class else None
+    providers = []
+    if by_provider:
+        for since in (start, ystart):
+            providers.append(reports.provider_summary(conn, firm_id, b["id"], since, end, split_overhead=split_overhead))
+    return b, firm, start, end, ystart, bs, pl, cls, providers, readiness(conn, b["id"], end)
+
+
 def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False, by_provider: bool = False,
           split_overhead: bool = False, legend: str = LEGEND) -> dict:
     """Write the month's statement package to out_dir as <book> <yyyy-mm> statements.pdf. Refuses if the balance
     sheet does not balance or does not agree with the P&L; reports, without refusing, what is not yet reconciled.
     by_class adds the P&L by class for the year to date; by_provider adds the provider summary for the month and for
     the year to date (split_overhead shares the practice's net among the providers there)."""
-    b = _book(conn, firm_id, book_id)
-    start, end = _month(month)
-    ystart = reports.fy_start(b["fiscal_year_start_month"], end)
-    bs = reports.balance_sheet(conn, firm_id, b["id"], end)
-    month_pl = reports.profit_loss(conn, firm_id, b["id"], start, end)
-    ytd = reports.profit_loss(conn, firm_id, b["id"], ystart, end)
-    if not bs["balanced"]:
-        raise CommandError(f"The balance sheet at {end} does not balance; nothing was built.")
-    if bs["net_income_cents"] != ytd["totals"]["Net Income"][-1]:
-        raise CommandError(f"The balance sheet's net income ({_money(bs['net_income_cents'])}) is not the P&L's year to date "
-                           f"({_money(ytd['totals']['Net Income'][-1])}); nothing was built.")
-    # month and year to date side by side, accounts from either
-    pl = {"sections": {}, "totals": {}}
-    for sec, rows in ytd["sections"].items():
-        m = {r["account_id"]: r["cents"][-1] for r in month_pl["sections"][sec]}
-        pl["sections"][sec] = [{"account": r["account"], "cents": [m.get(r["account_id"], 0), r["cents"][-1]]} for r in rows]
-    for k in ytd["totals"]:
-        pl["totals"][k] = [month_pl["totals"][k][-1], ytd["totals"][k][-1]]
-    firm = conn.execute("select name from firm where id = %s", (firm_id,)).fetchone()[0]
+    b, firm, start, end, ystart, bs, pl, cls, providers, checks = _statement(
+        conn, firm_id, book_id, month, by_class, by_provider, split_overhead)
     entity = b["legal_name"] or b["name"]
     doc = _Doc(entity, firm, legend)
     mname = f"{end:%B} {end.day}, {end.year}"
@@ -305,19 +310,16 @@ def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False
     ylabel = "Year to Date" if ystart.month == 1 else "Fiscal Year to Date"
     _pl_pages(doc, pl, ["Profit and Loss", f"For the month ended {mname} and the year to date"], [f"{end:%b %Y}", ylabel])
     pages.append("Profit and Loss")
-    if by_class:
-        cls = reports.profit_loss(conn, firm_id, b["id"], ystart, end, by="class")
-        if len(cls["columns"]) > 2:
-            cp = {"sections": {k: [{"account": r["account"], "cents": r["cents"]} for r in v] for k, v in cls["sections"].items()},
-                  "totals": cls["totals"]}
-            _pl_pages(doc, cp, ["Profit and Loss by Class", f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}"], cls["columns"])
-            pages.append("Profit and Loss by Class")
-    if by_provider:
-        for s_, label in ((start, f"For the month ended {mname}"), (ystart, f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}")):
-            ps = reports.provider_summary(conn, firm_id, b["id"], s_, end, split_overhead=split_overhead)
-            if ps["providers"]:
-                _provider_page(doc, ps, ["Provider Summary", label])
-                pages.append(f"Provider Summary ({'month' if s_ == start else 'year to date'})")
+    if cls and len(cls["columns"]) > 2:
+        cp = {"sections": {k: [{"account": r["account"], "cents": r["cents"]} for r in v] for k, v in cls["sections"].items()},
+              "totals": cls["totals"]}
+        _pl_pages(doc, cp, ["Profit and Loss by Class", f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}"], cls["columns"])
+        pages.append("Profit and Loss by Class")
+    labels = (f"For the month ended {mname}", f"{ystart:%B} {ystart.day}, {ystart.year} through {mname}")
+    for ps, label, period in zip(providers, labels, ("month", "year to date")):
+        if ps["providers"]:
+            _provider_page(doc, ps, ["Provider Summary", label])
+            pages.append(f"Provider Summary ({period})")
     out = pathlib.Path(out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     safe = "".join(ch for ch in b["name"] if ch.isalnum() or ch in " -_").strip() or "book"
@@ -325,4 +327,4 @@ def build(conn, firm_id, book_id, month: str, out_dir, *, by_class: bool = False
     doc.output(str(path))
     return {"path": str(path), "pages": doc.page_no(), "sections": pages, "month": f"{start:%Y-%m}",
             "net_income_month_cents": pl["totals"]["Net Income"][0], "net_income_ytd_cents": pl["totals"]["Net Income"][1],
-            "total_assets_cents": bs["total_assets_cents"], **readiness(conn, b["id"], end)}
+            "total_assets_cents": bs["total_assets_cents"], **checks}

@@ -3,6 +3,7 @@ import pytest
 
 from ledger import bank, commands as cmd, package, recon
 from ledger.errors import CommandError
+from test_core import je
 
 
 @pytest.fixture
@@ -62,3 +63,72 @@ def test_accounts_laid_out_as_a_tree():
     assert [c[0] for c in admin[2]] == ["Rent", "Phone"]
     assert _tree_total(admin, 2) == [124, 1240]
     assert _tree_total(admin[2][1], 2) == [23, 230]
+
+
+@pytest.fixture
+def printed(monkeypatch):
+    """Record the monthly P&L rows as they go to the real PDF renderer."""
+    rows = []
+    render = package._Doc.row
+
+    def record(doc, label, amounts, **kwargs):
+        if doc.title_lines[0] == "Profit and Loss" and amounts[0] is not None:
+            rows.append((label, list(amounts)))
+        return render(doc, label, amounts, **kwargs)
+
+    monkeypatch.setattr(package._Doc, "row", record)
+    return rows
+
+
+def test_monthly_refund_with_zero_year_to_date(conn, books, tmp_path, printed):
+    je(conn, books, "2026-01-02", ("Supplies", 100), ("Checking", -100))
+    je(conn, books, "2026-02-01", ("Checking", 100), ("Supplies", -100))
+    je(conn, books, "2026-02-02", ("Checking", 25), ("Interest Income", -25))
+    je(conn, books, "2026-02-02", ("Wages", 40), ("Checking", -40))
+    info = package.build(conn, *books[:2], "2026-02", tmp_path)
+    assert printed == [
+        ("Supplies", [-10000, 0]),
+        ("Wages", [4000, 4000]),
+        ("Total Payroll Expenses", [4000, 4000]),
+        ("Total Expenses", [-6000, 4000]),
+        ("Net Operating Income", [6000, -4000]),
+        ("Interest Income", [2500, 2500]),
+        ("Total Other Income", [2500, 2500]),
+        ("Net Income", [8500, -1500]),
+    ]
+    assert (info["net_income_month_cents"], info["net_income_ytd_cents"]) == (8500, -1500)
+
+
+def test_monthly_detail_across_fiscal_periods(conn, firm, tmp_path, printed):
+    f, actor = firm
+    b = cmd.create_book(conn, f, actor, "July Books", fiscal_year_start_month=7)
+    books = f, b, actor
+    cmd.add_account(conn, *books, "Cash", "Bank")
+    cmd.add_account(conn, *books, "Sales", "Income")
+    cmd.add_account(conn, *books, "Returns", "Income", parent="Sales")
+    cmd.add_account(conn, *books, "Labor", "Cost of Goods Sold")
+    cmd.add_account(conn, *books, "Rent", "Expense")
+    je(conn, books, "2026-06-30", ("Cash", 99), ("Sales", -99))
+    je(conn, books, "2026-07-01", ("Cash", 90), ("Sales", -100), ("Returns", 10))
+    je(conn, books, "2026-07-02", ("Labor", 12), ("Rent", 5), ("Cash", -17))
+    je(conn, books, "2026-08-01", ("Cash", 22), ("Returns", -10), ("Labor", -12))
+
+    package.build(conn, f, b, "2026-08", tmp_path)
+    assert printed == [
+        ("Sales - Other", [0, 10000]),
+        ("Returns", [1000, 0]),
+        ("Total Sales", [1000, 10000]),
+        ("Total Income", [1000, 10000]),
+        ("Labor", [-1200, 0]),
+        ("Total Cost of Goods Sold", [-1200, 0]),
+        ("Gross Profit", [2200, 10000]),
+        ("Rent", [0, 500]),
+        ("Total Expenses", [0, 500]),
+        ("Net Income", [2200, 9500]),
+    ]
+
+
+def test_first_month_shows_each_account_once(conn, bk, tmp_path, printed):
+    package.build(conn, *bk[:2], "2026-01", tmp_path, by_class=True, by_provider=True)
+    assert printed == [("Revenue", [500000, 500000]), ("Total Income", [500000, 500000]),
+                       ("Net Income", [500000, 500000])]

@@ -98,6 +98,10 @@ def dashboard(c):
     """The home page in one call: the book, bank and card balances with what waits in the inbox and how far each is
     reconciled, profit and loss for a month (month=YYYY-MM, default this month) and its fiscal year to date, and what
     is not reconciled through the last month end, and the banks a person must reconnect."""
+    return reports.in_snapshot(c.conn, lambda: _dashboard(c))
+
+
+def _dashboard(c):
     today = date.today()
     start, end = _month(c.text("month", f"{today:%Y-%m}"))
     b = c.book

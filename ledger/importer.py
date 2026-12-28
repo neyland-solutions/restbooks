@@ -16,7 +16,8 @@ The bundle is source-neutral JSON, written by an extractor that knows the other 
      "expected": {"2026-01-31": {"<account ref>": 123, ...}, ...}}
 
 Re-running is safe: accounts, classes and contacts are matched on their source ref, and an entry
-whose source is already posted is skipped. The opening entry is posted once (source "<book source>:opening").
+whose source has already been imported is skipped, including local corrections and voids.
+The opening entry uses source "<book source>:opening".
 """
 import json
 from collections import Counter
@@ -92,6 +93,25 @@ def _upsert_contacts(conn, firm_id, book_id, actor_id, contacts, via) -> dict:
     return ids
 
 
+def _source_history(conn, book_id) -> dict:
+    """Active versions per source, including zero for a source deliberately voided.
+
+    A correction can leave the source only on its void original. Follow replacements
+    within this book. UNION counts a replacement carrying the same source only once.
+    """
+    return dict(conn.execute("""
+        with recursive versions(source, id, voided) as (
+            select source, id, voided_at is not null from entry
+            where book_id = %s and source is not null
+            union
+            select v.source, e.id, e.voided_at is not null
+            from versions v join entry e on e.replaces_id = v.id
+            where v.voided and e.book_id = %s
+        )
+        select source, count(*) filter (where not voided) from versions group by source
+    """, (book_id, book_id)).fetchall())
+
+
 def load(conn, firm_id, actor_id, bundle: dict, *, via="import") -> dict:
     """Create or top up the book from a bundle. Returns counts. One transaction: all or nothing."""
     b = bundle["book"]
@@ -121,17 +141,30 @@ def load(conn, firm_id, actor_id, bundle: dict, *, via="import") -> dict:
             return out
 
         counts = Counter()
+        history = _source_history(conn, book_id)
+
+        def imported(source, *, opening=False):
+            if source not in history:
+                return False
+            active = history[source]
+            if active > 1:
+                raise CommandError(f"Source {source!r} has multiple active entries. Review them before importing again.")
+            if not active:
+                counts["kept void"] += 1
+            elif not opening:
+                counts["already posted"] += 1
+            return True
+
         op = bundle.get("opening")
         if op and op.get("lines"):
             src = f"{b['source']}:opening"
-            if not conn.execute("select 1 from entry where book_id = %s and source = %s and voided_at is null", (book_id, src)).fetchone():
+            if not imported(src, opening=True):
                 cmd.post_entry(conn, firm_id, book_id, actor_id, op["date"], lines_of(op["lines"]), kind="opening",
                                memo="Opening balances", source=src, via=via)
                 counts["opening"] += 1
-        posted = {r[0] for r in conn.execute("select source from entry where book_id = %s and voided_at is null and source is not null", (book_id,))}
+                history[src] = 1
         for e in bundle.get("entries", []):
-            if e["source"] in posted:
-                counts["already posted"] += 1
+            if imported(e["source"]):
                 continue
             lines = lines_of(e["lines"])
             if len(lines) < 2:

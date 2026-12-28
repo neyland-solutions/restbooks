@@ -146,6 +146,21 @@ accounts to share. With **Require all** they must share every account at that ba
 
 Copying a book (`copy-book`) never copies its bank connections.
 
+## Repeating a book import
+
+Both `import` and `import-qbd` match transactions by source ID within the book. They follow local
+corrections back to the imported entry, including opening balances. New IDs can still be added.
+
+- An active correction stays in place. Importing the original again leaves the local amount and memo alone.
+- A void without an active replacement stays void and is counted under `kept void`.
+- If one incoming ID already has multiple active versions, the import stops and rolls back its book
+  changes. Review those entries and their correction history before retrying. No automatic repair is made.
+
+A matching trial balance alone cannot detect offsetting duplicates. Check the entry counts too.
+The generic `import` command saves the load before comparing balances. A mismatch returns exit 1
+and leaves those changes in place. Desktop `import-qbd --write` rolls back on a mismatch unless
+`--allow-differences` is supplied. Neither command merges edits from the source into a known transaction.
+
 ## QuickBooks Online import
 
 ```
@@ -234,9 +249,14 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
 - **Account types** are QuickBooks Online's fifteen (Bank ... Other Expense), each with a
   classification, statement (BS or PL) and normal sign. Sub-accounts share the parent's type. One
   Retained Earnings account per book, made with the book.
+- **General ledger and register** open before the first day's transactions. On the first day
+  of a fiscal year, income and expense balances start at zero and prior results are included
+  in Retained Earnings. No closing entry is posted. A range spanning fiscal years accumulates
+  posted activity from its opening balance. To compare closing balances with a trial balance,
+  start the range in the same fiscal year as the end date.
 - **Entry** = one transaction with a kind (journal, expense, check, deposit, transfer, card_payment,
   payroll, opening, import), memo, doc number, contact and a `source` (e.g. `qbo:Purchase:123`).
-  A source can post once while it is live, so re-running an import never doubles anything.
+  The importer checks the original source and its correction history before adding another entry.
 - **Line** = account, signed cents, description, contact, class.
 
 ## Guarantees the database itself enforces

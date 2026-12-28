@@ -9,11 +9,49 @@ they earned before it shows in Retained Earnings. No closing entry is posted.
 """
 import re
 from collections import defaultdict
+from contextvars import ContextVar
 from datetime import date, timedelta
+from functools import wraps
+
+from psycopg.pq import TransactionStatus
 
 from . import audit
 from .commands import _date, account_names, book as _book, cents, resolve_account
 from .errors import CommandError
+
+
+_reading = ContextVar("report_connection", default=None)
+
+
+def in_snapshot(conn, read):
+    """Run a side-effect-free report and its subreports against one view of the ledger."""
+    if _reading.get() is conn:
+        return read()
+    token = _reading.set(conn)
+    try:
+        if conn.info.transaction_status == TransactionStatus.IDLE:
+            with conn.transaction():
+                conn.execute("set transaction isolation level repeatable read, read only")
+                return read()
+
+        # A savepoint cannot change a caller's isolation or see a separate snapshot.
+        # Keep their pending edits. Retry the whole read if visibility changed between
+        # queries, even if the concurrent transaction may have touched another book.
+        for _ in range(3):
+            before = conn.execute("select pg_current_snapshot()::text").fetchone()[0]
+            result = read()
+            if before == conn.execute("select pg_current_snapshot()::text").fetchone()[0]:
+                return result
+        raise CommandError("The database kept changing during the report. Please try again.")
+    finally:
+        _reading.reset(token)
+
+
+def consistent_read(fn):
+    @wraps(fn)
+    def read(conn, *args, **kwargs):
+        return in_snapshot(conn, lambda: fn(conn, *args, **kwargs))
+    return read
 
 
 def fy_start(fiscal_year_start_month: int, d: date) -> date:
@@ -49,21 +87,27 @@ def _sums(conn, book_id, start: date | None, end: date, class_id=None, statement
     return dict(conn.execute(sql + " group by account_id", params).fetchall())
 
 
+@consistent_read
 def balances(conn, book_id, as_of: date) -> dict:
     """Signed balance (debit positive) of every account as of a date, the year closed into Retained
     Earnings: P&L accounts hold only this fiscal year, Retained Earnings holds every year before."""
     b = audit.one(conn, "select fiscal_year_start_month from book where id = %s", (book_id,))
-    start = fy_start(b["fiscal_year_start_month"], as_of)
-    out = defaultdict(int, _sums(conn, book_id, None, as_of, statement="BS"))
-    for k, v in _sums(conn, book_id, start, as_of, statement="PL").items():
-        out[k] += v
+    return _balances(conn, book_id, as_of, fy_start(b["fiscal_year_start_month"], as_of))
+
+
+def _balances(conn, book_id, through: date, year_start: date) -> dict:
+    """Use postings through the cutoff, closing all P&L before the requested fiscal year."""
+    out = defaultdict(int, _sums(conn, book_id, None, through, statement="BS"))
+    if through >= year_start:
+        out.update(_sums(conn, book_id, year_start, through, statement="PL"))
     prior = conn.execute("select coalesce(sum(amount_cents), 0) from v_posting where book_id = %s and statement = 'PL' and txn_date < %s",
-                         (book_id, start)).fetchone()[0]
+                         (book_id, year_start)).fetchone()[0]
     re_id = conn.execute("select id from account where book_id = %s and retained_earnings", (book_id,)).fetchone()[0]
     out[re_id] += prior
     return out
 
 
+@consistent_read
 def trial_balance(conn, firm_id, book_id, as_of) -> dict:
     """Debit and credit columns per account as of a date. Totals always agree."""
     b = _book(conn, firm_id, book_id)
@@ -87,6 +131,7 @@ def _months(start: date, end: date):
         d = nxt
 
 
+@consistent_read
 def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_id=None) -> dict:
     """Income, cost of goods sold and expense per account for a period. Amounts are shown the way
     a reader expects: income positive, expenses positive; net income = revenue - expenses.
@@ -112,8 +157,20 @@ def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_
     total = _sums(conn, b["id"], start, end, class_id, "PL")
     labels = [c[0] for c in cols] + ["Total"]
     data = [c[1] for c in cols] + [total]
+    return {"book": b["name"], "start": start, "end": end, "columns": labels, **_pl_columns(conn, b["id"], data)}
+
+
+def _statement_pl(conn, book_id, month_start, year_start, end):
+    """Month and fiscal year to date in the statement package's read snapshot."""
+    month = _sums(conn, book_id, month_start, end, statement="PL")
+    ytd = month if month_start == year_start else _sums(conn, book_id, year_start, end, statement="PL")
+    return _pl_columns(conn, book_id, [month, ytd])
+
+
+def _pl_columns(conn, book_id, data):
+    """Keep an account if any displayed column has a balance, then total those same rows."""
     sections = {"Income": [], "Cost of Goods Sold": [], "Expense": [], "Other Income": [], "Other Expense": []}
-    for a in _accounts(conn, b["id"]):
+    for a in _accounts(conn, book_id):
         if a["statement"] != "PL":
             continue
         sign = -1 if a["classification"] == "Revenue" else 1
@@ -122,17 +179,17 @@ def profit_loss(conn, firm_id, book_id, start, end, *, by: str = "total", class_
             sections[a["type"]].append({"account_id": a["id"], "account": a["full_name"], "number": a["number"],
                                         "tax_line": a["tax_line"], "cents": vals})
     def tot(sec):
-        return [sum(r["cents"][i] for r in sections[sec]) for i in range(len(labels))]
+        return [sum(r["cents"][i] for r in sections[sec]) for i in range(len(data))]
     income, cogs, exp, oi, oe = (tot(s) for s in sections)
-    gross = [income[i] - cogs[i] for i in range(len(labels))]
-    operating = [gross[i] - exp[i] for i in range(len(labels))]
-    net = [operating[i] + oi[i] - oe[i] for i in range(len(labels))]
-    return {"book": b["name"], "start": start, "end": end, "columns": labels, "sections": sections,
+    gross = [income[i] - cogs[i] for i in range(len(data))]
+    operating = [gross[i] - exp[i] for i in range(len(data))]
+    net = [operating[i] + oi[i] - oe[i] for i in range(len(data))]
+    return {"sections": sections,
             "totals": {"Income": income, "Cost of Goods Sold": cogs, "Gross Profit": gross, "Expense": exp,
                        "Net Operating Income": operating, "Other Income": oi, "Other Expense": oe, "Net Income": net}}
 
 
-
+@consistent_read
 def provider_summary(conn, firm_id, book_id, start, end, *, split_overhead: bool = False) -> dict:
     """What each provider (class) brought in and cost for a period, and what no provider carries, as one Practice
     column. Amounts as a reader expects: income and expenses both positive. Rows are top-level accounts, their
@@ -224,6 +281,7 @@ def _split_overhead(keys, practice, coll, contrib, n) -> dict:
             "share_pct": [round(100 * max(coll[i], 0) / base, 1) for i in range(k)] + [None, None],
             "allocated": allocated, "net_after": [contrib[i] + allocated[i] for i in range(n)]}
 
+@consistent_read
 def balance_sheet(conn, firm_id, book_id, as_of) -> dict:
     """Assets, liabilities and equity as of a date. Assets shown debit-positive, liabilities and
     equity credit-positive. Equity carries this fiscal year's Net Income as its own line, and
@@ -250,18 +308,16 @@ def balance_sheet(conn, firm_id, book_id, as_of) -> dict:
             "balanced": assets == liabilities + equity}
 
 
+@consistent_read
 def general_ledger(conn, firm_id, book_id, start, end, *, account=None) -> list[dict]:
     """Every posted line in a period, by account, with the opening balance, a running balance and
     the closing balance. Balances are signed debit-positive. P&L accounts open at zero on the first
-    day of the fiscal year."""
+    day of the fiscal year. Across a year-end, running balances accumulate posted lines only."""
     b = _book(conn, firm_id, book_id)
     start, end = _date(start, "start"), _date(end, "end")
     only = resolve_account(conn, b["id"], account)["id"] if account is not None else None
-    opening = balances(conn, b["id"], start - timedelta(days=1))
-    if fy_start(b["fiscal_year_start_month"], start) == start:   # a new fiscal year: P&L opens at zero
-        for a in _accounts(conn, b["id"]):
-            if a["statement"] == "PL":
-                opening[a["id"]] = 0
+    # The opening uses yesterday's postings but the fiscal year of the first day shown.
+    opening = _balances(conn, b["id"], start - timedelta(days=1), fy_start(b["fiscal_year_start_month"], start))
     lines = audit.rows(conn,
         "select p.*, c.name as contact, k.name as class from v_posting p left join contact c on c.id = p.contact_id "
         "left join class k on k.id = p.class_id where p.book_id = %s and p.txn_date between %s and %s "
@@ -306,6 +362,7 @@ def threshold_1099(year: int) -> int:
     return 60_000 if year <= 2025 else 200_000
 
 
+@consistent_read
 def report_1099(conn, firm_id, book_id, year: int, *, threshold=None) -> dict:
     """What a book's 1099-NEC and MISC filing needs, for a calendar year, on the cash basis: payments made from a bank
     account (a check, ACH, a bill payment). Card payments are left out (the card company reports those) and so are
@@ -382,4 +439,3 @@ def report_1099(conn, firm_id, book_id, year: int, *, threshold=None) -> dict:
             "review": review, "marked_but_under_threshold": under, "unmarked_paid_only_for_never_1099": never,
             "payroll_left_out_cents": payroll,
             "unnamed": {"count": len(unnamed), "total_cents": sum(u["amount_cents"] for u in unnamed), "largest": unnamed[:15]}}
-

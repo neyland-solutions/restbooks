@@ -114,6 +114,11 @@ def test_year_closes_into_retained_earnings(conn, firm):
     assert {r["account"] for r in tb["rows"]} == {"Bank", "Sales", "Retained Earnings"}
     pl = reports.profit_loss(conn, firm_id, b, "2025-07-01", "2026-06-30")
     assert pl["totals"]["Net Income"] == [70_000]
+    for start in ("2026-07-01", "2026-07-02"):
+        gl = reports.general_ledger(conn, firm_id, b, start, "2026-08-31")
+        assert {r["account"]: r["opening_cents"] for r in gl} == {"Bank": 70_000, "Retained Earnings": -70_000, "Sales": 0}
+        closing = {r["account"]: r["closing_cents"] for r in gl}
+        assert closing == {r["account"]: r["debit_cents"] - r["credit_cents"] for r in tb["rows"]}
 
 
 def test_profit_loss_by_month_and_class(conn, books):

@@ -402,7 +402,11 @@ def main(argv):
     firm_id = _firm(conn, a.firm)
     actor = cmd.add_actor(conn, firm_id, "system" if a.person == "import" else "staff", a.person)
     if a.cmd == "import":
-        result = importer.load(conn, firm_id, actor, bundle)
+        try:
+            result = importer.load(conn, firm_id, actor, bundle)
+        except CommandError as e:
+            print(f"No book changes saved. {e}")
+            return 1
         print({k: v for k, v in result.items() if k != "book_id"})
         book_id = result["book_id"]
     else:
@@ -413,6 +417,8 @@ def main(argv):
         book_id = row[0]
     labels = {x["ref"]: x.get("label") or x["ref"] for x in bundle.get("accounts", [])}
     bad = _print_tieout(importer.tie_out(conn, firm_id, book_id, bundle.get("expected", {}), labels))
+    if bad and a.cmd == "import":
+        print("Book changes were saved before the balance check. Review the differences before importing again.")
     return 1 if bad else 0
 
 
