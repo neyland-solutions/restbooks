@@ -122,10 +122,11 @@ def secret_text(secret: bytes) -> str:
 
 
 def uri(secret: bytes, email: str, host: str) -> str:
-    """What the QR code holds. The site's name is in it, so a test site and the real one are told apart in the app."""
-    issuer = f"RestBooks ({host.split(':')[0]})"
-    return f"otpauth://totp/{quote(issuer)}:{quote(email)}?" + urlencode(
-        {"secret": secret_text(secret), "issuer": issuer, "algorithm": "SHA1", "digits": DIGITS, "period": STEP_SECONDS}, quote_via=quote)
+    """What the QR code holds. The site's name is in it, so a test site and the real one are told apart in the app. Kept
+    short, because every character makes the code denser and slower to scan: the name is there once, and SHA1, six digits
+    and 30 seconds are left out because they are what authenticator apps take when nothing is said."""
+    return f"otpauth://totp/{quote(email, safe='@')}?" + urlencode(
+        {"secret": secret_text(secret), "issuer": f"RestBooks {host.split(':')[0]}"}, quote_via=quote)
 
 
 def _digits(code) -> str:

@@ -3,9 +3,10 @@ refused everywhere, how a person enrolls, the limits on guessing, resets, and wh
 connectors and bank links. The firms here ask everyone for a code; turning it on by choice is in test_mfa_optional.py.
 Made-up people and data only."""
 import re
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import pytest
+import segno
 
 from ledger import db, feeds, mfa, oauth, signin
 from ledger.__main__ import main
@@ -173,6 +174,20 @@ def test_a_session_waits_for_its_code_only_so_long(conn, site):
 
 
 # ---- enrolling
+
+def test_the_qr_code_is_easy_to_scan_and_names_the_site():
+    """A crowded code scans slowly. The settings left out must be the ones every app assumes: SHA1, 6 digits, 30 seconds."""
+    secret = bytes(range(20))
+    live, trial = (mfa.uri(secret, "first.last@examplecompany.com", h) for h in ("books.examplecompany.com", "restbooks-staging.example.app:443"))
+    for text, host in ((live, "books.examplecompany.com"), (trial, "restbooks-staging.example.app")):
+        u = urlsplit(text)
+        assert (u.scheme, u.netloc, unquote(u.path)) == ("otpauth", "totp", "/first.last@examplecompany.com")
+        assert parse_qs(u.query) == {"secret": [mfa.secret_text(secret)], "issuer": [f"RestBooks {host}"]}
+        assert segno.make(text, error="l", micro=False).symbol_size(border=0)[0] <= 41      # squares a side; it was 57
+    assert (mfa.DIGITS, mfa.STEP_SECONDS) == (6, 30)
+    odd = urlsplit(mfa.uri(secret, "a+b?c&d#e@example.com", "books.example.com"))
+    assert unquote(odd.path) == "/a+b?c&d#e@example.com" and set(parse_qs(odd.query)) == {"secret", "issuer"} and not odd.fragment
+
 
 def test_enrolling_shows_a_qr_code_and_changes_the_session(conn, site):
     a, http = site["a"], half(site)
