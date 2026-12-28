@@ -5,7 +5,7 @@
 // account on its first line. Styles for the heading: reconcile.css (.reg-*).
 
 import { api } from '/static/api.js';
-import { h, add, fill, table, button, menuButton, icon, input, dateRange, load, href, link, go, setQuery, presetRange, moneyCell, money, emptyState, accountPicker, debounce } from '/static/ui.js';
+import { h, add, fill, table, button, menuButton, icon, input, dateRange, load, href, link, go, setQuery, fyStart, fmtDate, presetRange, moneyCell, money, emptyState, accountPicker, debounce } from '/static/ui.js';
 import { showEntry, kindLabel, ENTRIES_CHANGED } from '/static/entry.js';
 
 export const title = 'Register';
@@ -42,7 +42,8 @@ export async function render(el, ctx) {
     return undefined;
   }
 
-  const sign = (types.find((t) => t.name === account.type) || { normal_sign: 1 }).normal_sign;
+  const type = types.find((t) => t.name === account.type);
+  const sign = type?.normal_sign || 1;
   const fy = ctx.book.fiscal_year_start_month || 1;
   const first = ctx.query.start && ctx.query.end ? { start: ctx.query.start, end: ctx.query.end } : presetRange('this_year_to_date', { fyStartMonth: fy });
   const dates = dateRange({ mode: 'range', preset: ctx.query.start ? 'custom' : 'this_year_to_date', start: first.start, end: first.end, fyStartMonth: fy });
@@ -103,6 +104,10 @@ export async function render(el, ctx) {
       rows.push({ date: data.start, memo: 'Balance brought forward', balance_cents: data.opening_cents, entry_id: null });
       grid.setRows(rows);
       grid.setFilter(search.value);
+      const yearStart = fyStart(data.end, fy);
+      if ((type?.statement === 'PL' || account.retained_earnings) && data.start < yearStart) {
+        holder.append(h('p', { class: 'notes' }, `This balance includes posted transactions across fiscal years. To compare with the trial balance, start on ${fmtDate(yearStart)}.`));
+      }
       holder.append(summary, grid.el);
       summarize();
       balance.replaceChildren(moneyCell(data.closing_cents * sign), h('small', null, `balance on ${v.end.slice(5, 7)}/${v.end.slice(8, 10)}/${v.end.slice(0, 4)}`));

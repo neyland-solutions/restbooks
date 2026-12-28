@@ -92,12 +92,16 @@ def balances(conn, book_id, as_of: date) -> dict:
     """Signed balance (debit positive) of every account as of a date, the year closed into Retained
     Earnings: P&L accounts hold only this fiscal year, Retained Earnings holds every year before."""
     b = audit.one(conn, "select fiscal_year_start_month from book where id = %s", (book_id,))
-    start = fy_start(b["fiscal_year_start_month"], as_of)
-    out = defaultdict(int, _sums(conn, book_id, None, as_of, statement="BS"))
-    for k, v in _sums(conn, book_id, start, as_of, statement="PL").items():
-        out[k] += v
+    return _balances(conn, book_id, as_of, fy_start(b["fiscal_year_start_month"], as_of))
+
+
+def _balances(conn, book_id, through: date, year_start: date) -> dict:
+    """Use postings through the cutoff, closing all P&L before the requested fiscal year."""
+    out = defaultdict(int, _sums(conn, book_id, None, through, statement="BS"))
+    if through >= year_start:
+        out.update(_sums(conn, book_id, year_start, through, statement="PL"))
     prior = conn.execute("select coalesce(sum(amount_cents), 0) from v_posting where book_id = %s and statement = 'PL' and txn_date < %s",
-                         (book_id, start)).fetchone()[0]
+                         (book_id, year_start)).fetchone()[0]
     re_id = conn.execute("select id from account where book_id = %s and retained_earnings", (book_id,)).fetchone()[0]
     out[re_id] += prior
     return out
@@ -297,15 +301,12 @@ def balance_sheet(conn, firm_id, book_id, as_of) -> dict:
 def general_ledger(conn, firm_id, book_id, start, end, *, account=None) -> list[dict]:
     """Every posted line in a period, by account, with the opening balance, a running balance and
     the closing balance. Balances are signed debit-positive. P&L accounts open at zero on the first
-    day of the fiscal year."""
+    day of the fiscal year. Across a year-end, running balances accumulate posted lines only."""
     b = _book(conn, firm_id, book_id)
     start, end = _date(start, "start"), _date(end, "end")
     only = resolve_account(conn, b["id"], account)["id"] if account is not None else None
-    opening = balances(conn, b["id"], start - timedelta(days=1))
-    if fy_start(b["fiscal_year_start_month"], start) == start:   # a new fiscal year: P&L opens at zero
-        for a in _accounts(conn, b["id"]):
-            if a["statement"] == "PL":
-                opening[a["id"]] = 0
+    # The opening uses yesterday's postings but the fiscal year of the first day shown.
+    opening = _balances(conn, b["id"], start - timedelta(days=1), fy_start(b["fiscal_year_start_month"], start))
     lines = audit.rows(conn,
         "select p.*, c.name as contact, k.name as class from v_posting p left join contact c on c.id = p.contact_id "
         "left join class k on k.id = p.class_id where p.book_id = %s and p.txn_date between %s and %s "

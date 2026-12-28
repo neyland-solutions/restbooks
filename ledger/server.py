@@ -389,7 +389,8 @@ def balance_sheet(book: str, as_of: str) -> dict:
 @refusing
 def general_ledger(book: str, start: str, end: str, account: str = "") -> list[dict]:
     """Every posted line in a period, by account, with opening balance, running balance and closing balance
-    (signed debit-positive). Give an account to see one."""
+    (signed debit-positive). Give an account to see one. Across fiscal years, balances accumulate posted lines.
+    Start in the final fiscal year to include earlier results in opening Retained Earnings."""
     return reports.general_ledger(_conn(), _who()[0], _book(book), start, end, account=account or None)
 
 

@@ -271,6 +271,8 @@ const REPORTS = {
     },
     async run(ctx, q) {
       const [d, types] = await Promise.all([api.bget('/reports/general-ledger', { start: q.start, end: q.end, account: q.account }), api.accountTypes()]);
+      const yearStart = fyStart(q.end, fyMonth(ctx));
+      const spansYears = q.start < yearStart;
       const sign = Object.fromEntries(types.map((t) => [t.name, t.normal_sign]));
       const tbody = h('tbody');
       const fold = collapsing(tbody);
@@ -295,10 +297,11 @@ const REPORTS = {
             num(debits), num(credits), num(a.closing_cents * s)));
       });
       const body = d.length ? h('table', { class: 'rpt' }, h('thead', null, h('tr', null,
-        ['Date', 'Type', 'No.', 'Name', 'Memo', 'Class'].map((c) => h('th', null, c)), ['Debit', 'Credit', 'Balance'].map((c) => h('th', { class: 'al-right' }, c)))), tbody)
+        ['Date', 'Type', 'No.', 'Name', 'Memo', 'Class'].map((c) => h('th', null, c)), ['Debit', 'Credit', spansYears ? 'Cumulative balance' : 'Balance'].map((c) => h('th', { class: 'al-right' }, c)))), tbody)
         : emptyState('Nothing posted in this period.', 'Try a wider period or another account.');
       return { book: ctx.book.name, title: 'General Ledger', range: rangeText(q.start, q.end), body, fold: d.length ? fold : null, wide: true,
-        note: 'Balances show each account the way it normally reads: assets and expenses by debit, liabilities, equity and income by credit.' };
+        note: (spansYears ? `Balances accumulate posted transactions across fiscal years. To compare with the trial balance, start on ${fmtDate(yearStart)}. ` : '')
+          + 'Assets and expenses show debit balances as positive. Liabilities, equity and income show credit balances as positive.' };
     },
   },
 

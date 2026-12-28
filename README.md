@@ -201,6 +201,11 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
 - **Account types** are QuickBooks Online's fifteen (Bank ... Other Expense), each with a
   classification, statement (BS or PL) and normal sign. Sub-accounts share the parent's type. One
   Retained Earnings account per book, made with the book.
+- **General ledger and register** open before the first day's transactions. On the first day
+  of a fiscal year, income and expense balances start at zero and prior results are included
+  in Retained Earnings. No closing entry is posted. A range spanning fiscal years accumulates
+  posted activity from its opening balance. To compare closing balances with a trial balance,
+  start the range in the same fiscal year as the end date.
 - **Entry** = one transaction with a kind (journal, expense, check, deposit, transfer, card_payment,
   payroll, opening, import), memo, doc number, contact and a `source` (e.g. `qbo:Purchase:123`).
   The importer checks the original source and its correction history before adding another entry.
