@@ -57,7 +57,7 @@
 //       -> the drawer, plus .edited() to tell it a custom control changed.
 //     The two-step save every write uses: Review runs collect() -> submit(payload, true) (the dry run) and shows
 //     preview(result, payload); Save then runs submit(payload, false) and calls onSaved(result, payload).
-//     collect may throw an Error to stop with a message. Enter in a field presses the main button; any edit after a
+//     collect may throw an Error to stop with a message. Enter in a field presses the main button; any edit during or after a
 //     review goes back to Review. oneStep: true skips the review: the main button (saveLabel) saves at once. For
 //     simple, easily undone adds only; the API's dry run stays for agents.
 //   confirmDialog({title, message, confirmLabel, cancelLabel, danger}) -> Promise<boolean>
@@ -766,10 +766,12 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
   if (oneStep) reviewLabel = saveLabel;   // one click saves: no dry run shown first
   let reviewed = null;   // the payload that passed its dry run
   let busy = false;
+  let closed = false;
+  let revision = 0;
   const note = h('div', { class: 'form-note', role: 'alert' });
   const main = button(reviewLabel, { kind: 'primary', onClick: () => act() });
   const cancel = button('Cancel', { kind: 'ghost', onClick: () => d.close() });
-  const d = drawer({ title, subtitle, width, body: [body, note], footer: [cancel, main] });
+  const d = drawer({ title, subtitle, width, body: [body, note], footer: [cancel, main], onClose: () => { closed = true; } });
 
   function show(kind, content) {
     note.className = `form-note${kind ? ` form-note-${kind}` : ''}`;
@@ -780,10 +782,12 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
     }
   }
   function edited(e) {
-    if (busy) return;
+    // Edits during a dry run invalidate its response. A write already submitted cannot be changed.
+    if (busy && (oneStep || reviewed)) return;
     // A typed field announces every edit with 'input'. Its 'change' comes later, when it loses focus (to the main
     // button after a review started with Enter, say) and is not a new edit: it must not undo the review.
     if (e && e.type === 'change' && e.target.matches && e.target.matches('input:not([type=checkbox]):not([type=radio]), textarea')) return;
+    revision++;
     if (reviewed) {
       reviewed = null;
       main.querySelector('span').textContent = reviewLabel;
@@ -791,7 +795,9 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
     show('', null);
   }
   async function act() {
-    if (busy) return;
+    if (busy || closed) return;
+    const started = revision;
+    const stale = () => closed || revision !== started;
     busy = true;
     main.disabled = true;
     try {
@@ -802,7 +808,9 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
         if (onSaved) onSaved(result, payload);
       } else if (!reviewed) {
         const payload = await collect();
+        if (stale()) return;
         const result = await submit(payload, true);
+        if (stale()) return;
         reviewed = payload;
         show('ok', preview ? preview(result, payload) : 'This passed every check.');
         main.querySelector('span').textContent = saveLabel;
@@ -814,13 +822,15 @@ export function formDrawer({ title, subtitle, body, width, collect, submit, prev
         if (onSaved) onSaved(result, payload);
       }
     } catch (e) {
+      if (stale()) return;
       reviewed = null;
       main.querySelector('span').textContent = reviewLabel;
       show('error', e.message || String(e));
     } finally {
       main.disabled = false;
-      if (document.contains(main) && reviewed) main.focus();   // while still busy: what the move of focus stirs up is not an edit
       busy = false;
+      // Moving focus can commit a picker change on blur. That selection needs a fresh review.
+      if (!closed && reviewed && document.contains(main)) main.focus();
     }
   }
 
