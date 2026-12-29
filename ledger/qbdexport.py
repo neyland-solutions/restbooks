@@ -233,6 +233,11 @@ def read_journal(rows, path: pathlib.Path):
     return entries, problems
 
 
+def _activity_dates(entries):
+    """Dates of Journal transactions with enough nonzero lines for importer.load, including replays."""
+    return [e["date"] for e in entries if e["date"] and sum(bool(ln["amount_cents"]) for ln in e["lines"]) >= 2]
+
+
 def read(folder, book_name: str, account_types: dict | None = None) -> tuple[dict, dict]:
     """(bundle, report). report: {"problems": [...], "notes": [...], "counts": {...}}. Load nothing while
     there are problems."""
@@ -341,7 +346,7 @@ def read(folder, book_name: str, account_types: dict | None = None) -> tuple[dic
     entries.sort(key=lambda e: (e["date"] or "", e["source"]))
 
     # Opening balances: the latest trial balance before the first transaction, when the Journal starts later.
-    first = min((e["date"] for e in entries if e["date"]), default=None)
+    first = min(_activity_dates(entries), default=None)
     before = [d for d in tbs if first is None or d.isoformat() < first]
     opening = None
     if before:
@@ -372,25 +377,49 @@ def read(folder, book_name: str, account_types: dict | None = None) -> tuple[dic
         "account numbers": sum(1 for a in chart.values() if a.get("number")), "trial balances": len(tbs)})
     report = {"problems": list(dict.fromkeys(problems)), "notes": notes, "counts": dict(counts),
               "types": dict(Counter(e["qbd_type"] for e in entries)),
-              "first": first, "last": max((e["date"] for e in entries if e["date"]), default=None),
+              "first": min((e["date"] for e in entries if e["date"]), default=None),
+              "last": max((e["date"] for e in entries if e["date"]), default=None),
               "opening": opening["date"] if opening else None, "tie_out_dates": [d.isoformat() for d in sorted(tbs)]}
     return bundle, report
 
 
-def load(conn, firm_id, actor_id, bundle: dict, *, write: bool = False, allow_differences: bool = False) -> dict:
-    """Load the bundle and tie it out in one transaction. Kept only with write, and then only when every
-    trial balance ties (or allow_differences). Without write everything is undone: a dry run that shows
-    exactly what the import would post and whether it ties. Returns {"load", "tie_out", "saved"}."""
+def _coverage(bundle, checks):
+    """A trial balance compares cumulative amounts through its date, including that day's activity."""
+    dates = _activity_dates(bundle.get("entries", []))
+    through = max((row["date"] for row in checks), default=None)
+    covered = sum(d <= through for d in dates) if through else 0
+    differences = any(row["differences"] for row in checks)
+    return {"transactions": len(dates), "covered": covered, "through": through,
+            "first": min(dates, default=None), "last": max(dates, default=None),
+            "differences": differences, "verified": bool(dates) and covered == len(dates) and not differences}
+
+
+def load(conn, firm_id, actor_id, bundle: dict, *, write: bool = False, allow_differences: bool = False,
+         allow_unverified: bool = False, opening_only: bool = False) -> dict:
+    """Load and compare in one transaction. Dry runs and refused writes roll back the book.
+    Missing closing comparisons, starting balances alone and differences need separate consent."""
     import psycopg
 
     from . import importer
-    out = {"saved": False}
+    out = {"saved": False, "refusals": []}
     with conn.transaction():
         out["load"] = importer.load(conn, firm_id, actor_id, bundle, via="import")
         labels = {a["ref"]: a.get("label") or a["ref"] for a in bundle["accounts"]}
         out["tie_out"] = importer.tie_out(conn, firm_id, out["load"]["book_id"], bundle["expected"], labels)
-        ties = not any(t["differences"] for t in out["tie_out"])
-        if not write or not (ties or allow_differences):
+        coverage = out["coverage"] = _coverage(bundle, out["tie_out"])
+        if coverage["transactions"]:
+            if opening_only:
+                out["refusals"].append("Remove --opening-only to import Journal transactions.")
+            if coverage["covered"] < coverage["transactions"] and not allow_unverified:
+                out["refusals"].append(f"Provide a trial balance dated {coverage['last']} or later, "
+                                       "or use --allow-unverified to accept incomplete coverage.")
+        elif not (bundle.get("opening") or {}).get("lines"):
+            out["refusals"].append("No nonzero Journal transactions or opening balances to import.")
+        elif not opening_only:
+            out["refusals"].append("Provide the Journal or use --opening-only to import starting balances.")
+        if coverage["differences"] and not allow_differences:
+            out["refusals"].append("The book does not tie out. Fix the exports, or add --allow-differences.")
+        if not write or out["refusals"]:
             raise psycopg.Rollback()
         out["saved"] = True
     return out

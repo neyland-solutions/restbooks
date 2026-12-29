@@ -231,3 +231,128 @@ def test_the_command(conn, firm, exports, capsys):
     assert "There is no firm called" in capsys.readouterr().out
     (exports / "Account Listing.xlsx").unlink()
     assert cli.main(args) == 2 and "No Account Listing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case, covered, option", [
+    ("no dates", 0, "--allow-unverified"),
+    ("opening", 0, "--allow-unverified"),
+    ("partial", 1, "--allow-unverified"),
+    ("no journal", 0, "--opening-only"),
+])
+def test_incomplete_coverage_needs_an_explicit_choice(conn, firm, tmp_path, capsys, case, covered, option):
+    _csv(tmp_path / "a.csv", accounts_rows())
+    if case != "no journal":
+        _csv(tmp_path / "j.csv", journal_rows([
+            (1, "Deposit", "01/02/2026", None, None, [(CHECKING, 100, None), (FEES, None, 100)]),
+            (2, "Deposit", "01/03/2026", None, None, [(CHECKING, 200, None), (FEES, None, 200)]),
+        ]))
+    if case != "no dates":
+        _csv(tmp_path / "opening.csv", tb_rows("Jan 1, 26", [(CHECKING, 500, None), (EQUITY, None, 500)]))
+    if case == "partial":
+        _csv(tmp_path / "middle.csv", tb_rows("Jan 2, 26", [
+            (CHECKING, 600, None), (EQUITY, None, 500), (FEES, None, 100)]))
+
+    bundle, rep = qbdexport.read(tmp_path, "Sample Clinic")
+    assert not rep["problems"]
+    assert not qbdexport.load(conn, *firm, bundle, write=True)["saved"]
+    assert not qbdexport.load(conn, *firm, bundle, write=True, allow_differences=True)["saved"]
+    name = audit.one(conn, "select name from firm where id = %s", (firm[0],))["name"]
+    args = ["import-qbd", str(tmp_path), "--firm", name, "--book", "Sample Clinic"]
+    other = "--opening-only" if option == "--allow-unverified" else "--allow-unverified"
+    for flags in ([], ["--write"], ["--write", other]):
+        assert cli.main(args + flags) == 1
+        out = capsys.readouterr().out
+        assert option in out and "Saved: book" not in out
+        if case == "no journal":
+            assert "Opening balances only" in out and "2026-01-01" in out
+        else:
+            assert "Unverified" in out and f"{covered} of 2" in out and "2026-01-03" in out
+            if case == "partial":
+                assert "2026-01-02: ties" in out
+        assert _book_count(conn, firm[0]) == 0
+
+    assert cli.main(args + [option]) == 0
+    assert _book_count(conn, firm[0]) == 0
+    assert cli.main(args + ["--write", option]) == 0
+    out = capsys.readouterr().out
+    assert "Saved: book" in out and ("Opening balances only" if case == "no journal" else "Unverified") in out
+    assert _book_count(conn, firm[0]) == 1
+    counts = dict(conn.execute("""select kind, count(*) from entry where book_id in
+        (select id from book where firm_id = %s) group by kind""", (firm[0],)).fetchall())
+    assert counts.get("opening", 0) == int(case != "no dates")
+    assert counts.get("deposit", 0) == (0 if case == "no journal" else 2)
+
+
+def test_closing_date_is_inclusive_and_an_opt_in_never_excuses_a_mismatch(conn, firm, exports, capsys):
+    _xlsx(exports / "tb b.xlsx", tb_rows("Jan 20, 26", TB_2026))
+    bundle, rep = qbdexport.read(exports, "Sample Clinic")
+    assert not rep["problems"]
+    bundle["entries"].reverse()  # date coverage must be independent of input order
+    dry = qbdexport.load(conn, *firm, bundle)
+    assert dry["coverage"]["verified"] and dry["coverage"]["covered"] == 3
+    assert not dry["saved"]
+    name = audit.one(conn, "select name from firm where id = %s", (firm[0],))["name"]
+    args = ["import-qbd", str(exports), "--firm", name, "--book", "Sample Clinic", "--write"]
+    assert cli.main(args + ["--opening-only"]) == 1
+    assert _book_count(conn, firm[0]) == 0
+
+    wrong = [(n, (d + 1) if n == CHECKING else d, (c + 1) if n == FEES else c) for n, d, c in TB_2026]
+    _xlsx(exports / "tb b.xlsx", tb_rows("Jan 20, 26", wrong))
+    capsys.readouterr()
+    assert cli.main(args + ["--allow-unverified"]) == 1
+    out = capsys.readouterr().out
+    assert "2026-01-20: 2 account(s) differ" in out and "Not saved" in out and "Verified" not in out
+    assert _book_count(conn, firm[0]) == 0
+
+    _xlsx(exports / "tb b.xlsx", tb_rows("Jan 20, 26", TB_2026))
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert "Verified" in out and "3 of 3" in out and "2026-01-20" in out
+    assert _book_count(conn, firm[0]) == 1
+
+
+def test_zero_transactions_cannot_stand_in_for_journal_activity(conn, firm, tmp_path):
+    _csv(tmp_path / "a.csv", accounts_rows())
+    _csv(tmp_path / "j.csv", journal_rows([
+        (1, "Deposit", "01/02/2026", None, None, [(CHECKING, 0, None), (FEES, None, 0)]),
+    ]))
+    _csv(tmp_path / "t.csv", tb_rows("Jan 31, 26", [(CHECKING, 500, None), (EQUITY, None, 500)]))
+    bundle, rep = qbdexport.read(tmp_path, "Sample Clinic")
+    assert not rep["problems"] and rep["opening"] == "2026-01-31"
+    refused = qbdexport.load(conn, *firm, bundle, write=True, allow_unverified=True)
+    assert not refused["saved"] and not refused["coverage"]["verified"]
+    assert refused["coverage"]["transactions"] == 0
+    done = qbdexport.load(conn, *firm, bundle, write=True, opening_only=True)
+    assert done["saved"] and done["load"]["opening"] == 1 and not done["coverage"]["verified"]
+
+    # On replay the existing opening entry stays in place, so changed balances must fail.
+    _csv(tmp_path / "t.csv", tb_rows("Jan 31, 26", [(CHECKING, 600, None), (EQUITY, None, 600)]))
+    changed, _ = qbdexport.read(tmp_path, "Sample Clinic")
+    replay = qbdexport.load(conn, *firm, changed, write=True, opening_only=True)
+    assert not replay["saved"] and replay["tie_out"][0]["differences"]
+
+
+def test_unchecked_tail_and_differences_need_separate_consent(conn, firm, tmp_path, capsys):
+    _csv(tmp_path / "a.csv", accounts_rows())
+    _csv(tmp_path / "j.csv", journal_rows([
+        (1, "Deposit", "01/02/2026", None, None, [(CHECKING, 100, None), (FEES, None, 100)]),
+        (2, "Deposit", "01/03/2026", None, None, [(CHECKING, 200, None), (FEES, None, 200)]),
+    ]))
+    _csv(tmp_path / "middle.csv", tb_rows("Jan 2, 26", [(CHECKING, 101, None), (FEES, None, 101)]))
+    name = audit.one(conn, "select name from firm where id = %s", (firm[0],))["name"]
+    args = ["import-qbd", str(tmp_path), "--firm", name, "--book", "Sample Clinic"]
+    both = ["--allow-unverified", "--allow-differences"]
+    for flags in ([], both[:1], both[1:]):
+        assert cli.main(args + ["--write", *flags]) == 1
+        assert "Not saved" in capsys.readouterr().out
+        assert _book_count(conn, firm[0]) == 0
+
+    # A mismatch always returns 1, even if the user explicitly saves the differences.
+    assert cli.main(args + both) == 1
+    assert "Dry run" in capsys.readouterr().out
+    assert _book_count(conn, firm[0]) == 0
+    assert cli.main(args + ["--write", *both]) == 1
+    out = capsys.readouterr().out
+    assert "Unverified" in out and "1 of 2" in out
+    assert "Saved: book" in out and "does NOT tie out" in out
+    assert _book_count(conn, firm[0]) == 1

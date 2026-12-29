@@ -190,11 +190,20 @@ No add-on or SDK: three reports any QuickBooks Desktop user can export. In Quick
 
 ```
 python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>"            # dry run: loads, ties out, undoes it
-python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>" --write    # saves, only if every trial balance ties
+python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>" --write    # saves a verified Journal
 ```
 
 - A Journal from the first transaction builds the book from zero. A Journal that starts later takes the latest
-  trial balance before it as opening balances. Every trial balance is a tie-out date.
+  trial balance before its first nonzero transaction as opening balances. Every trial balance is compared.
+- A verified Journal needs all balances to match and a comparison on or after the last nonzero transaction.
+  The command prints each comparison date and the number of transactions covered through the latest date.
+  This checks account balances. Offsetting errors can still cancel out.
+- With no trial balance, or only dates before the final transaction, supply a closing trial balance or
+  choose `--allow-unverified` to accept the unchecked activity. For starting balances with no Journal
+  activity, choose `--opening-only`. Neither option permits a mismatch. Only `--allow-differences` does.
+- Leave off `--write` to preview the same checks. A missing choice or a mismatch returns exit 1, even in
+  preview and even if you explicitly save differences. An accepted preview or write with no differences
+  returns 0. Report validation problems return 2.
 - Running again with the same `--book` posts only transactions not yet posted (QuickBooks' Trans #).
 - The Account Listing leaves out inactive accounts. When the Journal uses one, the dry run says so; give its type
   with `--account-type "Name=Bank"` (a sub-account takes its parent's type). It comes across inactive.

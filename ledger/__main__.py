@@ -262,19 +262,30 @@ def _import_qbd(a) -> int:
     try:
         firm_id = _existing_firm(conn, a.firm)
         actor = cmd.add_actor(conn, firm_id, "system" if a.person == "import" else "staff", a.person)
-        out = qbdexport.load(conn, firm_id, actor, bundle, write=a.write, allow_differences=a.allow_differences)
+        out = qbdexport.load(conn, firm_id, actor, bundle, write=a.write, allow_differences=a.allow_differences,
+                             allow_unverified=a.allow_unverified, opening_only=a.opening_only)
     except CommandError as e:
         print(e)
         return 1
     print("Load: " + ", ".join(f"{k} {v}" for k, v in out["load"].items() if k not in ("book_id", "accounts_skipped")))
     bad = _print_tieout(out["tie_out"])
+    coverage = out["coverage"]
+    if coverage["transactions"]:
+        status = "Verified" if coverage["verified"] else "Unverified"
+        cutoff = f"Last comparison on {coverage['through']}." if coverage["through"] else "No comparisons."
+        print(f"{status}. {cutoff} Balances compared for {coverage['covered']} of "
+              f"{coverage['transactions']} nonzero Journal transactions ({coverage['first']} to {coverage['last']}).")
+    elif rep["opening"]:
+        print("Opening balances only. No Journal activity was verified.")
+    for reason in out["refusals"]:
+        print(reason)
     if out["saved"]:
         print(f"Saved: book {a.book!r}." + (" It does NOT tie out (--allow-differences)." if bad else ""))
     elif a.write:
-        print("Not saved: the book does not tie out. Fix the exports, or add --allow-differences.")
+        print("Not saved. No book changes were made.")
     else:
-        print("Dry run: nothing was saved. Add --write to save" + (" (it does not tie out yet)." if bad else "."))
-    return 0 if (out["saved"] or not a.write) and not bad else 1
+        print("Dry run: nothing was saved." + ("" if out["refusals"] else " Add --write to save."))
+    return 1 if bad or out["refusals"] else 0
 
 
 def main(argv):
@@ -298,6 +309,11 @@ def main(argv):
     p.add_argument("--account-type", action="append", default=[], metavar="NAME=TYPE",
                    help="the type of an account the Account Listing leaves out (repeat for each)")
     p.add_argument("--write", action="store_true", help="save it; without this nothing is saved")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--allow-unverified", action="store_true",
+                      help="accept a Journal without a trial balance covering its last transaction")
+    mode.add_argument("--opening-only", action="store_true",
+                      help="accept starting balances alone when there is no Journal activity")
     p.add_argument("--allow-differences", action="store_true", help="with --write, save even when it does not tie out")
     p.add_argument("--bundle-out", help="also write the import bundle here (outside the repository)")
     p.add_argument("--as", dest="person", default="import")
