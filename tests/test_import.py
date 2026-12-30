@@ -5,7 +5,7 @@ import json
 import pytest
 
 from ledger import __main__ as cli
-from ledger import audit, importer, reports
+from ledger import audit, commands as cmd, importer, reports
 from ledger.errors import CommandError
 
 BUNDLE = {
@@ -121,6 +121,98 @@ def test_invalid_comparison_map_stops_before_import(conn, firm, tmp_path, capsys
     status, message = _run_bundle("import", dict(BUNDLE, expected=expected), name, tmp_path, capsys)
     assert status == 2 and "expected" in message and "Nothing saved" in message
     assert not conn.execute("select id from firm where name=%s", (name,)).fetchone()
+
+
+@pytest.mark.parametrize("field, location", [
+    ("parent", "parent"), ("class", "Entry 1, line 2"), ("line", "Entry 1, line 2"),
+    ("header", "Entry 2"), ("opening", "Opening, line 1"),
+])
+def test_unresolved_reference_rolls_back_then_retries(conn, firm, field, location):
+    data = copy.deepcopy(BUNDLE)
+    data["entries"][0]["lines"][1]["contact"] = "V1"
+    bad = copy.deepcopy(data)
+    target, key = {
+        "parent": (bad["classes"][1], "full_name"),
+        "class": (bad["entries"][0]["lines"][1], "class"),
+        "line": (bad["entries"][0]["lines"][1], "contact"),
+        "header": (bad["entries"][1], "contact"),
+        "opening": (bad["opening"]["lines"][0], "class"),
+    }[field]
+    target[key] = "Private:Lab" if field == "parent" else "Private"
+    with pytest.raises(CommandError, match=location) as error:
+        importer.load(conn, *firm, bad)
+    assert "Private" not in str(error.value)
+    assert not conn.execute("select id from book where firm_id=%s", (firm[0],)).fetchone()
+    result = importer.load(conn, *firm, data)
+    book = result["book_id"]
+    assert result["opening"] == 1 and result["posted"] == 3
+    assert importer.load(conn, *firm, data)["already posted"] == 3
+    assert conn.execute("select v.source_ref, c.source_ref, p.source_ref from entry e "
+                        "join line l on l.entry_id=e.id join contact v on v.id=l.contact_id "
+                        "join class c on c.id=l.class_id join class p on p.id=c.parent_id "
+                        "where e.book_id=%s and e.source='qbd:Deposit:1'", (book,)).fetchall() == [("V1", "C2", "C1")]
+    assert conn.execute("select v.source_ref from entry e join contact v on v.id=e.contact_id "
+                        "where e.book_id=%s and e.source='qbd:Paycheck:2'", (book,)).fetchall() == [("E1",)]
+    assert [r["differences"] for r in importer.tie_out(conn, firm[0], book, data["expected"])] == [[], []]
+
+
+def test_import_uses_prior_references_and_full_parent_path(conn, firm):
+    seed = copy.deepcopy(BUNDLE)
+    seed["classes"] += [{"ref": "C3", "full_name": "Other"}, {"ref": "C4", "full_name": "Other:Lab"}]
+    book = importer.load(conn, *firm, dict(seed, entries=[]))["book_id"]
+    cmd.add_class(conn, firm[0], book, firm[1], "Local")
+    data = {"book": seed["book"], "entries": seed["entries"],
+            "classes": [{"ref": "C5", "full_name": "Clinic:Lab:Bench"}]}
+    data["entries"][0]["lines"][1].update({"contact": "V1", "class": "C5"})
+    for path in ("Lab:Bench", "Local:Bench"):
+        with pytest.raises(CommandError, match="parent"):
+            importer.load(conn, *firm, dict(data, classes=[{"ref": "C5", "full_name": path}]))
+    assert importer.load(conn, *firm, data)["posted"] == 3
+    assert conn.execute("select p.source_ref, v.source_ref from entry e join line l on l.entry_id=e.id "
+                        "join class c on c.id=l.class_id join class p on p.id=c.parent_id "
+                        "join contact v on v.id=l.contact_id where e.book_id=%s and c.source_ref='C5'",
+                        (book,)).fetchall() == [("C2", "V1")]
+
+
+@pytest.mark.parametrize("ref", ["", False, 0, [], "unknown"])
+def test_bad_class_cannot_fall_back_to_account_default(conn, firm, ref):
+    book = importer.load(conn, *firm, dict(BUNDLE, entries=[]))["book_id"]
+    cmd.update_account(conn, firm[0], book, firm[1], "Patient Revenue", default_class="Clinic")
+    data = copy.deepcopy(BUNDLE)
+    line = data["entries"][0]["lines"][1]
+    line["class"] = ref
+    with pytest.raises(CommandError, match="class"):
+        importer.load(conn, *firm, data)
+    line.update({"class": None, "contact": None})
+    importer.load(conn, *firm, data)
+    assert conn.execute("select c.source_ref, l.contact_id from line l join class c on c.id=l.class_id "
+                        "where c.book_id=%s and l.amount_cents=-300000", (book,)).fetchall() == [("C1", None)]
+
+
+def test_new_class_rejects_conflicting_parent_reference(conn, firm):
+    seed = dict(BUNDLE, classes=[{"ref": "A", "full_name": "North"}, {"ref": "B", "full_name": "South"}],
+                entries=[])
+    book = importer.load(conn, *firm, seed)["book_id"]
+    data = {"book": seed["book"], "classes": [{"ref": "C", "full_name": "South:Bench"},
+                                             {"ref": "A", "full_name": "South"}]}
+    with pytest.raises(CommandError, match="parent"):
+        importer.load(conn, *firm, data)
+    assert not conn.execute("select id from class where book_id=%s and source_ref='C'", (book,)).fetchone()
+    data["classes"][1]["ref"] = "B"
+    importer.load(conn, *firm, data)
+    assert conn.execute("select p.source_ref from class c join class p on p.id=c.parent_id "
+                        "where c.book_id=%s and c.source_ref='C'", (book,)).fetchall() == [("B",)]
+
+
+def test_skipped_lines_and_replay_do_not_rewrite_references(conn, firm):
+    data = copy.deepcopy(BUNDLE)
+    data["entries"][2]["lines"][2].update({"class": "unknown", "contact": "unknown"})
+    book = importer.load(conn, *firm, data)["book_id"]
+    data["entries"][0]["lines"][1]["class"] = "unknown"
+    data["entries"][1]["contact"] = "unknown"
+    assert importer.load(conn, *firm, data)["already posted"] == 3
+    assert conn.execute("select c.source_ref from line l join class c on c.id=l.class_id "
+                        "where c.book_id=%s and l.amount_cents=-300000", (book,)).fetchall() == [("C2",)]
 
 
 def test_bad_bundle_writes_nothing(conn, firm):

@@ -160,6 +160,20 @@ A matching trial balance alone cannot detect offsetting duplicates. Check the en
 Neither command merges edits from the source into a known transaction. Desktop `import-qbd --write`
 rolls back on a mismatch unless `--allow-differences` is supplied.
 
+### Class and payee references
+
+For new postings, a line's `class` and the entry or line payee (`contact`) may be omitted or
+`null`. An omitted class still allows the account default. Otherwise supply a nonempty source
+reference string from this bundle or an earlier import into the same book. Include the full
+parent path for each new class, such as `North:Lab` for `North:Lab:Bench`.
+
+A parent supplied in the bundle must agree with the imported class at that path. A missing
+or conflicting parent or an unknown reference stops the load before any book changes are saved.
+The message identifies the class or entry and line by position in the bundle, starting at 1.
+Correct the reference or include the missing records and retry. Previously posted sources and
+zero-amount lines are skipped as before. Replaying a bundle cannot repair a missing link on a
+previously posted entry.
+
 ### Checking a generic bundle
 
 `python -m ledger import <bundle> --firm "<firm>"` saves the load before comparing balances.

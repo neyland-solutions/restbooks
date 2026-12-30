@@ -70,15 +70,29 @@ def _upsert_accounts(conn, firm_id, book_id, actor_id, accounts, via) -> dict:
 
 
 def _upsert_classes(conn, firm_id, book_id, actor_id, classes, via) -> dict:
-    ids = {r["source_ref"]: r["id"] for r in audit.rows(conn, "select id, source_ref from class where book_id = %s and source_ref is not null", (book_id,))}
-    by_name = {c["full_name"]: c for c in classes}
-    for c in sorted(classes, key=lambda c: c["full_name"].count(":")):
+    rows = audit.rows(conn, "select id, parent_id, name, source_ref from class "
+                            "where book_id = %s and source_ref is not null", (book_id,))
+    ids = {r["source_ref"]: r["id"] for r in rows}
+    # Follow imported ancestors from the root. Different branches can share a leaf name.
+    children = {(r["parent_id"], r["name"]): r["source_ref"] for r in rows}
+    declared = {}
+    for n, c in sorted(enumerate(classes, 1), key=lambda item: item[1]["full_name"].count(":")):
+        path = tuple(part.strip() for part in c["full_name"].split(":"))
+        # All declarations for a parent precede its children, even on replay.
+        declared.setdefault(path, set()).add(c["ref"])
         if c["ref"] in ids:
             continue
-        *parents, leaf = c["full_name"].split(":")
-        parent = by_name.get(":".join(parents)) if parents else None
-        ids[c["ref"]] = cmd.add_class(conn, firm_id, book_id, actor_id, leaf, parent=ids[parent["ref"]] if parent else None,
+        parent = None
+        for depth, name in enumerate(path[:-1], 1):
+            ref = children.get((parent, name))
+            if ref is None:
+                raise CommandError(f"Class {n} has a missing parent. Include its full parent path in the bundle.")
+            if path[:depth] in declared and declared[path[:depth]] != {ref}:
+                raise CommandError(f"Class {n} has a conflicting parent. Check the parent path and source reference.")
+            parent = ids[ref]
+        ids[c["ref"]] = cmd.add_class(conn, firm_id, book_id, actor_id, path[-1], parent=parent,
                                       source_ref=c["ref"], via=via)
+        children[parent, path[-1]] = c["ref"]
     return ids
 
 
@@ -91,6 +105,14 @@ def _upsert_contacts(conn, firm_id, book_id, actor_id, contacts, via) -> dict:
         ids[c["ref"]] = cmd.add_contact(conn, firm_id, book_id, actor_id, c["name"], kind,
                                         vendor_1099=bool(c.get("vendor_1099")) and kind == "vendor", source_ref=c["ref"], via=via)
     return ids
+
+
+def _optional_ref(ids, ref, kind, location):
+    if ref is None:
+        return None
+    if not isinstance(ref, str) or not ref.strip() or ref not in ids:
+        raise CommandError(f"{location} has an unknown {kind} reference. Check the bundle or import the missing {kind}.")
+    return ids[ref]
 
 
 def _source_history(conn, book_id) -> dict:
@@ -128,16 +150,18 @@ def load(conn, firm_id, actor_id, bundle: dict, *, via="import") -> dict:
         conn.execute("insert into _reopened select id from account where book_id = %s and not active", (book_id,))
         conn.execute("update account set active = true where id in (select id from _reopened)")
 
-        def lines_of(lines):
+        def lines_of(lines, location):
             out = []
-            for ln in lines:
+            for n, ln in enumerate(lines, 1):
                 if not ln["amount_cents"]:
                     continue
                 if ln["account"] not in accts:
                     raise CommandError(f"A line uses account {ln['account']!r}, which is not in the bundle's chart.")
+                where = f"{location}, line {n}"
                 out.append({"account": accts[ln["account"]], "amount_cents": ln["amount_cents"],
-                            "description": ln.get("description"), "class": classes.get(ln.get("class")),
-                            "contact": contacts.get(ln.get("contact"))})
+                            "description": ln.get("description"),
+                            "class": _optional_ref(classes, ln.get("class"), "class", where),
+                            "contact": _optional_ref(contacts, ln.get("contact"), "contact", where)})
             return out
 
         counts = Counter()
@@ -159,19 +183,20 @@ def load(conn, firm_id, actor_id, bundle: dict, *, via="import") -> dict:
         if op and op.get("lines"):
             src = f"{b['source']}:opening"
             if not imported(src, opening=True):
-                cmd.post_entry(conn, firm_id, book_id, actor_id, op["date"], lines_of(op["lines"]), kind="opening",
+                cmd.post_entry(conn, firm_id, book_id, actor_id, op["date"], lines_of(op["lines"], "Opening"), kind="opening",
                                memo="Opening balances", source=src, via=via)
                 counts["opening"] += 1
                 history[src] = 1
-        for e in bundle.get("entries", []):
+        for n, e in enumerate(bundle.get("entries", []), 1):
             if imported(e["source"]):
                 continue
-            lines = lines_of(e["lines"])
+            lines = lines_of(e["lines"], f"Entry {n}")
             if len(lines) < 2:
                 counts["skipped: under two non-zero lines"] += 1
                 continue
             cmd.post_entry(conn, firm_id, book_id, actor_id, e["date"], lines, kind=e.get("kind") if e.get("kind") in cmd.KINDS else "import",
-                           memo=e.get("memo"), doc_number=e.get("doc_number"), contact=contacts.get(e.get("contact")),
+                           memo=e.get("memo"), doc_number=e.get("doc_number"),
+                           contact=_optional_ref(contacts, e.get("contact"), "contact", f"Entry {n}"),
                            source=e["source"], via=via)
             counts["posted"] += 1
         conn.execute("update account set active = false where id in (select id from _reopened)")
