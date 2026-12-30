@@ -15,12 +15,18 @@
 //      `export const fullScreen = true` hides the rail, the menu and the top bar while the page is open.
 //   2. Add one line to ROUTES below (level: 'firm' for a firm-level page), and one to PANEL_ACCOUNTING or
 //      PANEL_REPORTS if it belongs in the second-level panel. CREATE_ITEMS holds the Create flyout.
+//
+// Two views of the same books. Familiar is everyone's. Better (static/better/, better.css) is offered person by person
+// (Manage users); its Switch view button flips between them and the server keeps the choice. The addresses, the API and
+// the rules are the same in both. BETTER below lists the pages that have a Better version; every other page is the same
+// page inside Better's menu.
 
 import { api } from '/static/api.js';
-import { h, fill, icon, button, input, menu, popover, toast, route, href, go, debounce, fmtDate, money, plural, spinner, errorBox, emptyState,
+import { h, fill, icon, button, input, menu, popover, toast, route, href, go, debounce, closedLabel, fmtDate, money, monthEnd, plural, spinner, errorBox, emptyState,
   badge, closeOverlays } from '/static/ui.js';
 import { showEntry } from '/static/entry.js';
 import { REPORT_LIST } from '/static/pages/reports.js';
+import { drawMenu, hideTip, viewButton } from '/static/better/shell.js';
 
 export const PRODUCT = 'RestBooks';
 
@@ -92,12 +98,18 @@ const CREATE_ITEMS = [
   ]],
 ];
 
+// Address -> its page in static/better/, for the Better view. One takes only ?month=: an address with a report's own
+// options (dates, columns) opens the full report in either view.
+const BETTER = { home: 'home.js', 'reports/profit-loss': 'profitloss.js' };
+const BETTER_ICONS = { overview: 'list', banking: 'bank', feeds: 'refresh', reconcile: 'reconcile', rules: 'edit', accounts: 'accounting', alltxns: 'journal', contacts: 'team' };
+
 const store = {
   get(key, fallback = null) { try { return localStorage.getItem(`restbooks.${key}`) ?? localStorage.getItem(`qbclone.${key}`) ?? fallback; } catch (e) { return fallback; } },
   set(key, value) { try { localStorage.setItem(`restbooks.${key}`, value); } catch (e) { /* private mode: nothing kept */ } },
 };
 
 const railEl = document.getElementById('rail');
+const shellEl = document.getElementById('shell');
 const topbar = document.getElementById('topbar');
 const bodyEl = document.getElementById('body');
 const pageEl = document.getElementById('page');
@@ -149,11 +161,14 @@ export function openCreate() {
       h('div', { class: 'fly-note' }, 'Invoices, bills, payroll: not used')]
     : [h('div', { class: 'fly-cols' }, col('Firm', [['Add client', href('clients', { add: 1 })], ...(isAdmin() ? [['Add user', href('users', { add: 1 })]] : [])])),
       h('div', { class: 'fly-note' }, 'Open a client to create transactions')];
-  createPop = popover(btn, content, { class: 'flyout', place: 'right', role: 'menu', label: 'Create', onClose: () => { createPop = null; } });
+  createPop = popover(btn, content, { class: 'flyout', place: isBetter() ? 'below' : 'right', role: 'menu', label: 'Create', onClose: () => { createPop = null; } });
 }
 
 // Admins see and change the firm's users; everyone else does not see the way in.
 const isAdmin = () => api.session().role === 'admin';
+
+const isBetter = () => api.session().better_offered && api.session().view === 'better';
+const betterPage = (path, query) => (isBetter() && Object.keys(query).every((k) => k === 'month') ? BETTER[path] : null);
 
 // The corner mark: the firm's logo (Firm settings), or the firm's first letter when it has none.
 function mark() {
@@ -172,6 +187,7 @@ export function setLogo(version) {
 function drawRail(found) {
   lastFound = found;
   const nav = found ? found.nav : null;
+  if (isBetter()) { drawBetterMenu(found); return; }
   const item = (label, ic, to, on) => h('a', { class: `rail-item${on ? ' active' : ''}`, href: to, 'aria-current': on ? 'page' : null },
     h('span', { class: 'ri' }, icon(ic, 22)), label);
   const create = h('button', { class: 'rail-item rail-create', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onClick: openCreate },
@@ -185,7 +201,30 @@ function drawRail(found) {
         ...(isAdmin() ? [item('Users', 'team', href('users'), nav === 'users')] : [])]);
 }
 
+// Better's menu: its own pages first, then the ones both views share, by the names Familiar gives them.
+function drawBetterMenu(found) {
+  const active = activeKey(found);
+  const book = level === 'client' ? api.book() : null;
+  const items = (list, ic) => list.map(([key, label, path]) => [label, ic || BETTER_ICONS[key], href(path), key === active]);
+  drawMenu(railEl, {
+    mark: mark(),
+    client: h('div', { class: 'b-client' }, switchButton(), h('small', null, book ? (book.closed_through ? `Closed through ${closedLabel(book.closed_through)}` : 'Not closed') : 'All clients')),
+    create: h('button', { class: 'btn rail-create b-create', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onClick: openCreate }, icon('plus', 16), 'Create'),
+    groups: level === 'client'
+      ? [[null, items([['home', 'Home', 'home']], 'home').concat(items([['reports/profit-loss', 'Profit and loss', 'reports/profit-loss']], 'chart'))],
+        ['Accounting', items(PANEL_ACCOUNTING)], ['Reports', items(PANEL_REPORTS.filter(([key]) => key !== 'reports/profit-loss'), 'reports')]]
+      : [[null, [['Firm home', 'home', href('firm'), active === 'firm'], ['Clients', 'clients', href('clients'), active === 'clients'],
+        ...(isAdmin() ? [['Users', 'team', href('users'), active === 'users']] : [])]]],
+  });
+}
+
 // ---------------------------------------------------------------- second-level panel
+
+// Which item of the panel (or of Better's menu) is on show. A report without an item of its own lights up All reports.
+function activeKey(found) {
+  const report = found && found.path === 'reports/:report' ? `reports/${found.params.report}` : null;
+  return !found ? null : report && PANEL_REPORTS.some(([key]) => key === report) ? report : found.nav;
+}
 
 function setPanelShut(on) {
   panelShut = on;
@@ -194,8 +233,8 @@ function setPanelShut(on) {
 
 function drawPanel(found) {
   bodyEl.querySelectorAll(':scope > .panel, :scope > .panel-open').forEach((n) => n.remove());
-  const report = found && found.path === 'reports/:report' ? `reports/${found.params.report}` : null;
-  const active = !found ? null : report && PANEL_REPORTS.some(([key]) => key === report) ? report : found.nav;
+  if (isBetter()) return;
+  const active = activeKey(found);
   const title = (text, first) => h('div', { class: `panel-title${first ? '' : ' panel-gap'}` }, h('span', null, text),
     first ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Collapse menu', title: 'Collapse menu',
       onClick: () => { setPanelShut(true); drawPanel(found); } }, icon('collapse')) : null);
@@ -346,7 +385,7 @@ function searchBox() {
 
 function topKeyNow() {
   const book = level === 'client' ? api.book() : null;
-  return `${level}:${book ? `${book.id}:${book.name}` : ''}:${books.length}:${api.book() ? 1 : 0}`;
+  return `${isBetter() ? 'better' : 'familiar'}:${level}:${book ? `${book.id}:${book.name}` : ''}:${books.length}:${api.book() ? 1 : 0}`;
 }
 
 // Two-step sign-in, each person's own (hosted): the pages are the server's (ledger/web/mfa_http.py).
@@ -356,13 +395,17 @@ function twoStepItem(t) {
   return t.policy === 'everyone' ? [] : [{ label: 'Turn off two-step sign-in', icon: 'gear', onClick: () => location.assign('/mfa/off') }];
 }
 
+function switchButton() {
+  const book = level === 'client' ? api.book() : null;
+  const sw = h('button', { class: 'switch', type: 'button', title: 'Switch client', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+    onClick: () => openSwitcher(sw) }, h('span', null, book ? book.name : api.session().firm), icon('down', 16));
+  return sw;
+}
+
 function drawTopbar() {
   const s = api.session();
-  const book = level === 'client' ? api.book() : null;
   topKey = topKeyNow();
   const demo = /demo/i.test(s.data_home) || /demo/i.test(s.firm);
-  const sw = h('button', { class: 'switch', type: 'button', title: 'Switch client', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
-    onClick: () => openSwitcher(sw) }, h('span', null, book ? book.name : s.firm), icon('down', 16));
   const stub = (label, ic, text) => h('button', { class: 'icon-btn', type: 'button', 'aria-label': label, title: label,
     onClick: () => toast(text, { kind: 'info' }) }, icon(ic, 20));
   const avatar = h('button', { class: 'avatar', type: 'button', 'aria-label': `Account: ${s.staff}`, title: `${s.staff}, ${s.firm}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
@@ -377,7 +420,7 @@ function drawTopbar() {
       ...(s.hosted ? ['divider', { label: 'Sign out', onClick: () => api.signOut() }] : [])], { align: 'right' });
   });
   fill(topbar,
-    h('div', { class: 'top-left' }, sw),
+    isBetter() ? h('div', { class: 'b-head', id: 'b-head' }) : h('div', { class: 'top-left' }, switchButton()),      // Better's pages put their name and month there
     searchBox(),
     h('div', { class: 'top-right' },
       h('span', { class: `chip chip-home ${demo ? 'chip-demo' : 'chip-real'}`, title: `Where this data lives: ${s.data_home}` }, demo ? `Demo data: ${s.data_home}` : `Live data: ${s.data_home}`),
@@ -386,6 +429,53 @@ function drawTopbar() {
       api.book() ? h('a', { class: 'icon-btn', href: href('settings'), 'aria-label': 'Settings', title: 'Settings' }, icon('gear', 20))
         : stub('Settings', 'gear', 'Settings belong to a client. Open one first.'),
       avatar));
+}
+
+// ---------------------------------------------------------------- the two views
+
+let viewBtn = null;
+
+// The menus and the top bar for the view that is on. The page on show stays as it is.
+function drawShell(found) {
+  if (!viewBtn) { viewBtn = viewButton(switchView); shellEl.append(viewBtn); }
+  viewBtn.hidden = !api.session().better_offered;
+  shellEl.classList.toggle('can-switch', !!api.session().better_offered);
+  shellEl.classList.toggle('better', isBetter());
+  drawRail(found);
+  drawPanel(found);
+  if (topKey !== topKeyNow()) drawTopbar();
+}
+
+async function switchView() {
+  const s = api.session();
+  const to = isBetter() ? 'familiar' : 'better';
+  viewBtn.disabled = true;
+  try {
+    await api.post('/api/view', { view: to, dry_run: false });
+  } catch (e) {
+    toast(e.message, { kind: 'error' });
+    return;
+  } finally { viewBtn.disabled = false; }
+  const { path, query } = route();
+  const from = betterPage(path, query);
+  s.view = to;
+  hideTip();
+  if (!from && !(to === 'better' && BETTER[path])) { drawShell(match(path)); return; }     // the same page in both: nothing on it is lost
+  let next = {};                                                                          // the same month on the other side
+  if (path === 'reports/profit-loss') {
+    if (to === 'better') next = { month: (query.end || '').slice(0, 7) };
+    else if (query.month) next = { preset: 'custom', start: `${query.month}-01`, end: monthEnd(`${query.month}-01`) };
+  }
+  history.replaceState(null, '', href(path, next));
+  render();
+}
+
+// Manage users calls this after Better is offered to the person at this screen, or the offer is taken back.
+export function setBetterOffered(on) {
+  const s = api.session();
+  s.better_offered = on;
+  if (!on) s.view = 'familiar';
+  drawShell(lastFound);
 }
 
 // ---------------------------------------------------------------- router
@@ -423,12 +513,13 @@ async function render() {
   }
   const book = api.book();
   if (level === 'client' && book && !missing) viewed(book);
-  drawRail(found);
-  drawPanel(found);
-  if (topKey !== topKeyNow()) drawTopbar();
+  drawShell(found);
+  const better = found ? betterPage(path, query) : null;
+  hideTip();
+  if (isBetter() && !better) fill(document.getElementById('b-head'));
   pageEl.scrollTop = 0;
   pageEl.classList.remove('gray');
-  document.getElementById('shell').classList.remove('full-screen');
+  shellEl.classList.remove('full-screen');
   const say = (...nodes) => fill(pageEl, h('div', { class: 'page-pad' }, nodes));
   if (!found) {
     document.title = `Not found - ${PRODUCT}`;
@@ -452,11 +543,11 @@ async function render() {
   const holder = h('div', { class: 'page-pad' }, spinner());
   fill(pageEl, holder);
   try {
-    const page = await import(`/static/pages/${found.page}`);
+    const page = await import(better ? `/static/better/${better}` : `/static/pages/${found.page}`);
     if (mine !== renderSeq) return;
     document.title = level === 'client' ? `${page.title || PRODUCT} - ${book.name} - ${PRODUCT}` : `${page.title || PRODUCT} - ${PRODUCT}`;
     pageEl.classList.toggle('gray', !!page.gray);
-    document.getElementById('shell').classList.toggle('full-screen', !!page.fullScreen);   // the shell steps aside (styles: journal.css)
+    shellEl.classList.toggle('full-screen', !!page.fullScreen);   // the shell steps aside (styles: journal.css)
     holder.replaceChildren();
     const out = await page.render(holder, { book, session: api.session(), params: found.params, query, path, books });
     if (mine === renderSeq) leave = typeof out === 'function' ? out : null;
@@ -479,6 +570,7 @@ async function loadBooks() {
 export async function refreshBooks() {
   await loadBooks();
   drawTopbar();
+  if (isBetter()) drawRail(lastFound);
   return books;
 }
 

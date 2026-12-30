@@ -37,7 +37,7 @@ from .errors import CommandError
 
 mcp = MCPServer("restbooks", instructions=(
     "General ledger for the clients whose books the firm keeps (a QuickBooks replacement). Start with list_books, then "
-    "book_summary. firm_clients shows what waits on every client, client_home one client at a glance; add_book adds a client; set_firm_logo and remove_firm_logo change the firm's logo. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
+    "book_summary. firm_clients shows what waits on every client, client_home one client at a glance, month_close how far a month is closed; add_book adds a client; set_firm_logo and remove_firm_logo change the firm's logo. find_accounts gives account ids, numbers and balances. Reports: trial_balance, profit_loss, "
     "balance_sheet, general_ledger, report_1099, statement_package (the client's monthly PDF; over HTTP it answers with a one-time download_url: give the "
     "person the link, or, if you can run commands on their computer, save it straight to the folder they name). Writes: post_entry, "
     "post_transaction, void_entry, replace_entry, add_account, update_account, add_class, "
@@ -253,6 +253,15 @@ def client_home(book: str) -> dict:
     bank file that gave one, lines to review), last month's profit and loss, and the last 30 days of spending by
     top-level category. Balances are the account's own way round: cash positive, what is owed on a card positive."""
     return queries.client_home(_conn(), _who()[0], _book(book))
+
+
+@mcp.tool()
+@refusing
+def month_close(book: str, month: str) -> dict:
+    """How far a month (YYYY-MM) is closed: to_review (bank and card lines dated through the month end still in the
+    inbox), each bank and card account with the date it is reconciled through and whether that covers the month, over
+    (the month has ended), closed_through and locked (the books are closed through the month end)."""
+    return queries.month_close(_conn(), _who()[0], _book(book), month)
 
 
 @mcp.tool()
@@ -561,6 +570,22 @@ def set_staff_signin(name: str, email: str = "", active: bool | None = None, res
         out = run()
         raise psycopg.Rollback(tx)
     return {"dry_run": True, "saved": False, "would_return": out}
+
+
+@mcp.tool()
+@refusing
+def set_staff_view(name: str = "", view: str = "", offered: bool | None = None, dry_run: bool = True) -> dict:
+    """The view a person's screens open in: view "familiar" or "better" (the Switch view button). Only the screens
+    differ, never the books. offered says whether Better is offered to them at all (Manage users); it must be before
+    their view can be better, and taking it back puts them in familiar. Through a connector, name may be left out to
+    mean the person it acts as, who may set their own view; anything else is for admins."""
+    caller = _caller.get() or {}
+    name = name.strip() or caller.get("staff") or ""
+    if not name:
+        raise CommandError("Give the staff member's name.")
+    if offered is not None or name != caller.get("staff"):
+        _need_admin()
+    return _firm_write(cmd.set_staff_view, dry_run, name, view=view or None, offered=offered)
 
 
 @mcp.tool()

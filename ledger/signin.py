@@ -373,9 +373,9 @@ def sweep(conn, idle_minutes: float) -> dict:
 
 def staff_list(conn, firm_id, idle_minutes: float = 60) -> list[dict]:
     """Each staff actor of a firm: sign-in email, role (admin or staff), whether an account is linked, whether they have an
-    authenticator set up (mfa), and open sessions."""
+    authenticator set up (mfa), whether the Better view is offered to them, and open sessions."""
     return audit.rows(conn,
-        "select a.id, a.name, a.email, a.active, a.role, a.signin_subject is not null as linked, "
+        "select a.id, a.name, a.email, a.active, a.role, a.better_offered, a.signin_subject is not null as linked, "
         "  exists (select 1 from actor_mfa m where m.actor_id = a.id) as mfa, "
         f"  (select count(*) from staff_session s where s.actor_id = a.id and not {OWES} and s.expires_at > now() "
         "     and s.last_seen_at > now() - make_interval(secs => %s)) as sessions "
