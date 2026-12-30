@@ -1,30 +1,44 @@
 # RestBooks
 
-A general ledger for accounting firms that keep their clients' books. Staff and Claude use it;
-clients do not log in. Replaces QuickBooks Online for the work a CPA firm actually does: bring in
-bank and card activity, code it, post journal entries, reconcile, and produce statements.
+**An open source general ledger for accounting firms that keep their clients' books.**
 
-## Layout
+RestBooks handles the bookkeeping firms often do in QuickBooks Online: bring in bank and card activity, code it, post journal entries, reconcile, and produce monthly statements. Your staff can work in the web app or through Claude, on the same books and under the same rules.
 
-| Path | What |
-|---|---|
-| `schema/` | Numbered SQL migrations (schema `gl`) |
-| `ledger/db.py` | Connection (autocommit) and migrations. Local pgserver database in `~/restbooks-dev/` (or an existing `~/qb-clone-dev/`) unless `LEDGER_DATABASE_URL` is set |
-| `ledger/commands.py` | Every write: firms, actors, books, accounts, classes, contacts, entries, void, replace, close |
-| `ledger/reports.py` | Trial balance, P&L (total, by month, by class), provider summary, balance sheet, general ledger, 1099 |
-| `ledger/audit.py` | Row helpers and the audit trail |
-| `ledger/queries.py` | Reads that are not reports: books, accounts, classes, contacts, entries, audit log |
-| `ledger/importer.py` | Import a book from a source-neutral bundle and tie it out to the source's trial balances |
-| `ledger/qbdexport.py` | QuickBooks Desktop report exports (Account Listing, Journal, Trial Balance; Excel or CSV) -> import bundle; no SDK |
-| `ledger/qbo.py` | QuickBooks Online extractor: API -> import bundle (chart, classes, names, opening, Journal report, month-end trial balances), read-only |
-| `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
-| `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
-| `ledger/signin.py`, `ledger/mfa.py` | Hosted sign-in: who somebody is, sessions, rate limits; two-step sign-in, which each person can turn on |
-| `ledger/feeds.py` | Bank feeds through Plaid: a link only signed-in staff can open, saved connection (token encrypted), link a bank account to a ledger account from a date, sync settled transactions into the bank inbox, daily pass |
-| `ledger/recon.py` | Reconciliation: baseline for converted accounts, start (auto-clears what the bank feed proves), edit the statement date or balance, clear, status with hints, finish at zero difference, undo, kept reports |
-| `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class and provider summary |
-| `ledger/server.py` | Agent tool server (MCP, stdio): 22 reads, 28 writes, every write with dry run (default on) |
-| `tests/` | pytest against a throwaway Postgres, made-up data |
+## Who it's for
+
+- Firms that do the bookkeeping themselves. Clients do not log in.
+- Firms that want to host their own ledger and keep control of the data.
+- Firms that want AI to help with the books and leave a record of what it did.
+
+It does not do bill pay, payroll, or 1099 filing. It does report who may need a 1099.
+
+## What it does
+
+- **Moves books over:** imports from QuickBooks Online and Desktop, checked against QuickBooks' own trial balances
+- **Brings in bank activity:** statement files or daily bank feeds through Plaid
+- **Suggests the coding:** from matches, your rules, and how each payee was coded before
+- **Reconciles:** finishes only when the difference is zero
+- **Produces statements:** a monthly PDF package for each client
+- **Works with Claude:** changes preview by default before they post
+
+## Built so the books can be trusted
+
+The database itself enforces these rules, whoever is making the change:
+
+- Every entry balances.
+- Nothing posts to a closed period.
+- Entries are voided and replaced, never deleted.
+- The audit trail cannot be changed.
+
+## Try it
+
+With Docker installed:
+
+```
+scripts/setup.sh --firm "My Bookkeeping" --name "Your Name" --email you@example.com
+```
+
+Then open http://localhost:8080. See [Run it with Docker](#run-it-with-docker-any-machine) for how to get your sign-in code, or [Demo database](#demo-database) for a made-up clinic's books.
 
 ## Run it with Docker (any machine)
 
@@ -279,6 +293,28 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
 3. Status shows the difference, what is still uncleared, bank lines still in the inbox, and any single line whose
    clearing would balance it. Clear or unclear by hand; finish only at a zero difference. The finished
    reconciliation and its report are frozen; undo the latest to go back.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `schema/` | Numbered SQL migrations (schema `gl`) |
+| `ledger/db.py` | Connection (autocommit) and migrations. Local pgserver database in `~/restbooks-dev/` (or an existing `~/qb-clone-dev/`) unless `LEDGER_DATABASE_URL` is set |
+| `ledger/commands.py` | Every write: firms, actors, books, accounts, classes, contacts, entries, void, replace, close |
+| `ledger/reports.py` | Trial balance, P&L (total, by month, by class), provider summary, balance sheet, general ledger, 1099 |
+| `ledger/audit.py` | Row helpers and the audit trail |
+| `ledger/queries.py` | Reads that are not reports: books, accounts, classes, contacts, entries, audit log |
+| `ledger/importer.py` | Import a book from a source-neutral bundle and tie it out to the source's trial balances |
+| `ledger/qbdexport.py` | QuickBooks Desktop report exports (Account Listing, Journal, Trial Balance; Excel or CSV) -> import bundle; no SDK |
+| `ledger/qbo.py` | QuickBooks Online extractor: API -> import bundle (chart, classes, names, opening, Journal report, month-end trial balances), read-only |
+| `ledger/forms.py` | Expense, check, deposit and transfer as their forms give them: works out the signed lines and posts (or corrects) the entry; reads an entry back in that shape |
+| `ledger/bank.py` | Bank and card lines: CSV/OFX/rows import with statement tie-out and dedupe, suggestions (match, rule, history), post, match, exclude, undo, recategorize in place, rules |
+| `ledger/signin.py`, `ledger/mfa.py` | Hosted sign-in: who somebody is, sessions, rate limits; two-step sign-in, which each person can turn on |
+| `ledger/feeds.py` | Bank feeds through Plaid: a link only signed-in staff can open, saved connection (token encrypted), link a bank account to a ledger account from a date, sync settled transactions into the bank inbox, daily pass |
+| `ledger/recon.py` | Reconciliation: baseline for converted accounts, start (auto-clears what the bank feed proves), edit the statement date or balance, clear, status with hints, finish at zero difference, undo, kept reports |
+| `ledger/package.py` | Monthly statement package PDF: cover, balance sheet, P&L month and year to date, optional P&L by class and provider summary |
+| `ledger/server.py` | Agent tool server (MCP, stdio): 22 reads, 28 writes, every write with dry run (default on) |
+| `tests/` | pytest against a throwaway Postgres, made-up data |
 
 ## Model
 
