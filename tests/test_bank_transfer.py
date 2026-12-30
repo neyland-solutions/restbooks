@@ -98,3 +98,60 @@ def test_recategorizing_into_a_booked_transfer_is_refused(conn, bk, both):
     bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Office"}, {"line_id": both[1], "account": "Checking"}])
     with pytest.raises(CommandError, match="already books this transfer"):
         bank.recategorize_line(conn, firm_id, b, actor, both[0], account="Savings", reason="It was a transfer")
+
+
+# ---- a suggestion never points at a void entry
+
+def test_undoing_a_transfer_clears_the_match_it_gave_the_other_side(conn, bk, both):
+    firm_id, b, actor = bk
+    bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])
+    assert suggestion(conn, both[1])["kind"] == "match"
+    bank.undo_line(conn, firm_id, b, actor, both[0], "Wrong account")
+    assert suggestion(conn, both[1]) is None
+    # both sides matched up, then undone one after the other
+    r = bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])
+    bank.match_line(conn, firm_id, b, actor, both[1])
+    bank.undo_line(conn, firm_id, b, actor, both[1], "Start over")
+    assert suggestion(conn, both[1])["entry_id"] == str(r[0]["entry_id"])                # that entry still stands
+    bank.undo_line(conn, firm_id, b, actor, both[0], "Start over")
+    assert suggestion(conn, both[1]) is None and balances(conn, b) == {}
+
+
+def test_voiding_the_entry_itself_falls_back_to_the_rule(conn, bk, both):
+    firm_id, b, actor = bk
+    bank.add_rule(conn, firm_id, b, actor, "TRANSFER FROM CHECKING", "Checking")
+    r = bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])[0]
+    assert suggestion(conn, both[1])["kind"] == "match"
+    cmd.void_entry(conn, firm_id, b, actor, r["entry_id"], "Entered by mistake")
+    s = suggestion(conn, both[1])
+    assert (s["kind"], s["by"]) == ("post", "rule")
+
+
+def test_editing_the_entry_moves_the_match_to_the_new_one_or_drops_it(conn, bk, both):
+    firm_id, b, actor = bk
+    r = bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])[0]
+    edit = lambda entry, to: cmd.replace_entry(conn, firm_id, b, actor, entry, "2026-02-01", [
+        {"account": "Checking", "credit": "300.00"}, {"account": to, "debit": "300.00"}], reason="Corrected")
+    new = edit(r["entry_id"], "Savings")
+    assert suggestion(conn, both[1])["entry_id"] == str(new["entry_id"])
+    edit(new["entry_id"], "Office")
+    assert suggestion(conn, both[1]) is None
+
+
+def test_a_line_undone_later_does_not_bring_back_a_void_match(conn, bk, both):
+    """Its match suggestion was passed over for a category, and the entry it named was voided meanwhile."""
+    firm_id, b, actor = bk
+    r = bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])[0]
+    bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[1], "account": "Office"}])
+    cmd.void_entry(conn, firm_id, b, actor, r["entry_id"], "Entered by mistake")
+    bank.undo_line(conn, firm_id, b, actor, both[1], "Wrong category")
+    assert suggestion(conn, both[1]) is None
+
+
+def test_a_persons_suggestion_is_left_alone(conn, bk, both):
+    firm_id, b, actor = bk
+    bank.set_suggestion(conn, firm_id, b, actor, both[1], "Office", reason="Asked the client")
+    r = bank.post_lines(conn, firm_id, b, actor, [{"line_id": both[0], "account": "Savings"}])[0]
+    before = suggestion(conn, both[1])
+    cmd.void_entry(conn, firm_id, b, actor, r["entry_id"], "Entered by mistake")
+    assert suggestion(conn, both[1]) == before and before["kind"] == "post"
