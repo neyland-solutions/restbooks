@@ -228,7 +228,8 @@ def _ids(c, name) -> list:
 @post(routes, "/api/books/{book}/bank/post")
 def post_lines(c):
     """Post lines into the ledger, all or none. items: [{line_id, account?, contact?, class?, memo?, splits?}]. An item
-    with no account and no splits takes the line's suggestion (a match suggestion matches instead of posting)."""
+    with no account and no splits takes the line's suggestion (a match suggestion matches instead of posting). A
+    transfer already in the books from its other side is matched, not posted again."""
     return c.write(bank.post_lines, _items(c))
 
 

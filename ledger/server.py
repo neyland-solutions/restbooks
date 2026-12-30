@@ -818,8 +818,9 @@ def set_bank_suggestion(book: str, line_id: str, reason: str, account: str = "",
 def post_bank_lines(book: str, items: list[dict], dry_run: bool = True) -> dict:
     """Post lines into the ledger, all or none. items: [{"line_id": "...", "account": "...", "contact": "...", "class": "...",
     "memo": "...", "splits": [{"account": "...", "amount": "50.00", "class": "..."}]}]. With no account and no splits the
-    line's suggestion is used (a match suggestion matches instead of posting). Split amounts are positive and must add
-    up to the line."""
+    line's suggestion is used (a match suggestion matches instead of posting). A transfer or card payment whose other side
+    is in the books already is matched to it, not posted again (transfer_in_books). Split amounts are positive and
+    must add up to the line."""
     return _write(bank.post_lines, dry_run, _book(book), items)
 
 
