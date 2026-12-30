@@ -157,9 +157,21 @@ corrections back to the imported entry, including opening balances. New IDs can 
   changes. Review those entries and their correction history before retrying. No automatic repair is made.
 
 A matching trial balance alone cannot detect offsetting duplicates. Check the entry counts too.
-The generic `import` command saves the load before comparing balances. A mismatch returns exit 1
-and leaves those changes in place. Desktop `import-qbd --write` rolls back on a mismatch unless
-`--allow-differences` is supplied. Neither command merges edits from the source into a known transaction.
+Neither command merges edits from the source into a known transaction. Desktop `import-qbd --write`
+rolls back on a mismatch unless `--allow-differences` is supplied.
+
+### Checking a generic bundle
+
+`python -m ledger import <bundle> --firm "<firm>"` saves the load before comparing balances.
+To check an existing book, run `python -m ledger tieout <bundle> --firm "<firm>"`. Both commands
+report how many dates they compared and how many matched.
+
+- Exit 0 means at least one date was checked and all matched.
+- A mismatch returns 1 with account differences. Any import changes remain saved.
+- Missing `expected` or `"expected": {}` means zero dates. Both commands return 2 and report
+  unverified balances. A successful load is still saved. Supply dated balances and run `tieout`.
+- `"expected": {"2026-01-31": {}}` checks one date and matches only if every balance is zero.
+  The outer map and each date's balances must be JSON objects. Invalid map types return 2 before saving.
 
 ## QuickBooks Online import
 

@@ -28,7 +28,8 @@ For the hosted app (README, "Hosting"); each runs against LEDGER_DATABASE_URL wh
     python -m ledger copy-book --book "<name>" --to-env <VARIABLE> [--firm "<target firm>"] [--write]
                                        copy one local book to the database named in VARIABLE (ledger/copybook.py)
 
-import loads a bundle (see ledger/importer.py) and then ties it out; re-running posts only what is new.
+import loads a bundle (see ledger/importer.py) and checks any supplied balances. Re-running posts only what is new.
+import and tieout return 2 if no dates were compared, even when the import was saved.
 Output names accounts only by the bundle's "label", so it is safe to show.
 """
 import argparse
@@ -415,6 +416,13 @@ def main(argv):
         print(demo.seed_bank(conn))
         return 0
     bundle = importer.load_file(a.bundle)
+    expected = bundle.get("expected", {})
+    if not isinstance(expected, dict) or any(not isinstance(row, dict) for row in expected.values()):
+        print("Invalid expected balances. Map each date to an object of account balances. Nothing saved.")
+        return 2
+    if a.cmd == "tieout" and not expected:
+        print("Unverified. 0 dates compared. Supply at least one date in expected.")
+        return 2
     firm_id = _firm(conn, a.firm)
     actor = cmd.add_actor(conn, firm_id, "system" if a.person == "import" else "staff", a.person)
     if a.cmd == "import":
@@ -424,6 +432,9 @@ def main(argv):
             print(f"No book changes saved. {e}")
             return 1
         print({k: v for k, v in result.items() if k != "book_id"})
+        if not expected:
+            print("Import saved. Unverified. 0 dates compared. Supply dates in expected and run tieout.")
+            return 2
         book_id = result["book_id"]
     else:
         row = conn.execute("select id from book where firm_id = %s and source = %s", (firm_id, bundle["book"]["source"])).fetchone()
@@ -432,7 +443,9 @@ def main(argv):
             return 1
         book_id = row[0]
     labels = {x["ref"]: x.get("label") or x["ref"] for x in bundle.get("accounts", [])}
-    bad = _print_tieout(importer.tie_out(conn, firm_id, book_id, bundle.get("expected", {}), labels))
+    rows = importer.tie_out(conn, firm_id, book_id, expected, labels)
+    bad = _print_tieout(rows)
+    print(f"Dates compared: {len(rows)}. Matched: {len(rows) - bad}.")
     if bad and a.cmd == "import":
         print("Book changes were saved before the balance check. Review the differences before importing again.")
     return 1 if bad else 0

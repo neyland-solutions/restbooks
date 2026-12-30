@@ -1,8 +1,10 @@
 """Importing a book from a source-neutral bundle, and tying it out. Made-up data."""
 import copy
+import json
 
 import pytest
 
+from ledger import __main__ as cli
 from ledger import audit, importer, reports
 from ledger.errors import CommandError
 
@@ -71,6 +73,54 @@ def test_tie_out_reports_differences(conn, firm):
     r = importer.load(conn, firm_id, actor, b)
     jan = importer.tie_out(conn, firm_id, r["book_id"], b["expected"], {"A1": "1000"})[0]
     assert jan["differences"] == [{"account": "1000", "ours_cents": 1_180_000, "theirs_cents": 1_180_001, "diff_cents": -1}]
+
+
+def _run_bundle(command, data, name, tmp_path, capsys):
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    status = cli.main([command, str(path), "--firm", name])
+    return status, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_no_comparison_dates(conn, firm, tmp_path, capsys, missing):
+    data = copy.deepcopy(BUNDLE)
+    if missing:
+        del data["expected"]
+    else:
+        data["expected"] = {}
+    name = conn.execute("select name from firm where id=%s", (firm[0],)).fetchone()[0]
+    status, message = _run_bundle("import", data, name, tmp_path, capsys)
+    assert status == 2 and "Import saved" in message and "Unverified" in message and "0 dates" in message
+    assert importer.load(conn, *firm, data)["already posted"] == 3
+    for target in (name, name + " unknown"):
+        status, message = _run_bundle("tieout", data, target, tmp_path, capsys)
+        assert status == 2 and "Unverified" in message and "0 dates" in message and "saved" not in message
+    assert not conn.execute("select id from firm where name=%s", (name + " unknown",)).fetchone()
+
+
+def test_comparison_counts_dates_including_zero_balances(conn, firm, tmp_path, capsys):
+    data = copy.deepcopy(BUNDLE)
+    name = conn.execute("select name from firm where id=%s", (firm[0],)).fetchone()[0]
+    status, message = _run_bundle("import", data, name, tmp_path, capsys)
+    assert status == 0 and "Dates compared: 2. Matched: 2." in message
+    data["expected"]["2026-01-31"]["A1"] -= 1
+    status, message = _run_bundle("tieout", data, name, tmp_path, capsys)
+    assert status == 1 and "Dates compared: 2. Matched: 1." in message and "0.01" in message
+    data["expected"] = {"2025-12-30": {}}  # before the opening
+    status, message = _run_bundle("tieout", data, name, tmp_path, capsys)
+    assert status == 0 and "Dates compared: 1. Matched: 1." in message
+    data["expected"] = {"2026-01-31": {}}
+    status, message = _run_bundle("tieout", data, name, tmp_path, capsys)
+    assert status == 1 and "Dates compared: 1. Matched: 0." in message
+
+
+@pytest.mark.parametrize("expected", [None, [], {"2026-01-31": None}])
+def test_invalid_comparison_map_stops_before_import(conn, firm, tmp_path, capsys, expected):
+    name = "Invalid " + str(firm[0])
+    status, message = _run_bundle("import", dict(BUNDLE, expected=expected), name, tmp_path, capsys)
+    assert status == 2 and "expected" in message and "Nothing saved" in message
+    assert not conn.execute("select id from firm where name=%s", (name,)).fetchone()
 
 
 def test_bad_bundle_writes_nothing(conn, firm):
