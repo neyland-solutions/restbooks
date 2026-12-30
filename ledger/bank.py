@@ -468,6 +468,15 @@ def suggest(conn, firm_id, book_id, line_ids=None) -> dict:
     return dict(counts)
 
 
+def drop_void_matches(conn, firm_id, book_id) -> None:
+    """Work out again the suggestions of open lines that say to match an entry that is void now."""
+    ids = [r[0] for r in conn.execute(
+        "select o.id from bank_line o join entry e on e.id = (o.suggestion->>'entry_id')::uuid "
+        "where o.book_id = %s and o.status = 'new' and o.suggestion->>'kind' = 'match' and e.voided_at is not null", (book_id,))]
+    if ids:
+        suggest(conn, firm_id, book_id, ids)
+
+
 @_tx
 def set_suggestion(conn, firm_id, book_id, actor_id, line_id, account=None, *, contact=None, class_=None, memo=None,
                    reason: str, confidence: float = 0.8, splits=None, by: str = "agent", via=None) -> dict:
@@ -809,6 +818,7 @@ def undo_line(conn, firm_id, book_id, actor_id, line_id, reason: str, *, via=Non
     for i in ids:
         audit.record(conn, firm_id, b["id"], actor_id, "undo", "bank_line", i, before={"status": ln["status"]},
                      after={"reason": reason.strip(), "lines_in_group": len(ids)}, via=via)
+    drop_void_matches(conn, firm_id, b["id"])      # a line put back may still carry one
     return {"line_id": ln["id"], "status": "new", "lines": len(ids)}
 
 

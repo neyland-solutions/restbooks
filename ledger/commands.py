@@ -524,7 +524,14 @@ def post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, *, kind="journ
 
 @_tx
 def void_entry(conn, firm_id, book_id, actor_id, entry_id, reason: str, *, via=None) -> None:
-    """Void an entry in an open period. It stays in the register, marked void, and stops posting."""
+    """Void an entry in an open period. It stays in the register, marked void, and stops posting. Open bank lines
+    that were suggested as a match to it get a new suggestion."""
+    from . import bank      # bank builds on this module
+    _void(conn, firm_id, book_id, actor_id, entry_id, reason, via=via)
+    bank.drop_void_matches(conn, firm_id, book_id)
+
+
+def _void(conn, firm_id, book_id, actor_id, entry_id, reason: str, *, via=None) -> None:
     b = book(conn, firm_id, book_id, protect_period=True)
     if not reason or not reason.strip():
         raise CommandError("Voiding needs a reason.")
@@ -552,9 +559,12 @@ def replace_entry(conn, firm_id, book_id, actor_id, entry_id, txn_date, lines, *
     fields.setdefault("kind", old["kind"])
     if dry_run:
         return post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, dry_run=True, via=via, **fields)
+    from . import bank      # bank builds on this module
     with conn.transaction():
-        void_entry(conn, firm_id, book_id, actor_id, old["id"], reason, via=via)
-        return post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, via=via, _replaces=old["id"], **fields)
+        _void(conn, firm_id, book_id, actor_id, old["id"], reason, via=via)
+        new = post_entry(conn, firm_id, book_id, actor_id, txn_date, lines, via=via, _replaces=old["id"], **fields)
+        bank.drop_void_matches(conn, firm_id, book_id)      # now that the new entry can be suggested instead
+        return new
 
 
 # ---- providers (classes) on posted lines
