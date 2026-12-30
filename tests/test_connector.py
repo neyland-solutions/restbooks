@@ -79,6 +79,8 @@ def test_a_client_finds_out_how_to_sign_in(conn, site):  # noqa: F811
 
 
 def test_registration_takes_only_allowed_return_addresses(conn, site):  # noqa: F811
+    grants = lambda: conn.execute("select count(*) from oauth_grant").fetchone()[0]
+    before = grants()                                                                   # other test files share this database
     http = site["new_browser"]()
     ok = register(http)
     assert ok.status_code == 201 and ok.json()["client_id"].startswith(oauth.CLIENT_PREFIX) and ok.json()["token_endpoint_auth_method"] == "none"
@@ -89,7 +91,7 @@ def test_registration_takes_only_allowed_return_addresses(conn, site):  # noqa: 
         assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri", bad
     assert http.post("/oauth/register", content=b"nope", headers={"content-type": "text/plain"}).status_code == 400
     # No Origin needed (programs post here) and no session read.
-    assert conn.execute("select count(*) from oauth_grant").fetchone()[0] == 0
+    assert grants() == before
 
 
 def test_the_whole_trip_acts_as_the_person(conn, site):  # noqa: F811
