@@ -347,10 +347,8 @@ which holds the W-9s. Bill pay and payroll run elsewhere, so it reads only the l
 
 ## Hosting
 
-Prepared and tested on a development machine only. Nothing here has been run against Vercel or Neon
-yet; "Not confirmed until a real deployment" at the end lists what the first deployment has to show.
-The design is practice management's, ported: Vercel runs the web app as one Python function, Neon
-holds the database, Neon Auth signs people in, agents come in over HTTP with a token each.
+RestBooks runs in production on Vercel and Neon. Vercel runs the web app as one Python function, Neon
+holds the database, and Neon Auth signs people in. Agents connect over HTTP, each with its own token.
 
 ### Two modes
 
@@ -584,8 +582,7 @@ applies only missing files, including earlier ones. A failed readiness check is 
 When adding or merging a migration, include its filename in `db.SCHEMA_REQUIRED` in sorted order.
 The hosted bundle excludes `schema/`, so `tests/test_deploy.py` compares the full list with the SQL files.
 
-Until the first deploy settles how they run on their own (a Vercel build step or a GitHub Action, staging
-first): run `python -m ledger migrate` against staging's Neon branch before merging into `staging`, and
+Migrations do not run on deploy: run `python -m ledger migrate` against staging's Neon branch before merging into `staging`, and
 against production's before merging into `master`. Schema changes only add (new tables, new columns with
 defaults), so the code already live keeps working on the changed database.
 
