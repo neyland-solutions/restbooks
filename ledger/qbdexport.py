@@ -28,6 +28,7 @@ import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
+from .commands import money
 from .errors import CommandError
 from .importer import TYPE_MAP
 
@@ -176,20 +177,36 @@ def read_trial_balance(rows, path: pathlib.Path):
     if when is None:
         problems.append(f"{path.name}: no date in the heading or the file name (name it like tb-2026-11-30.xlsx).")
     bal, total = {}, None
-    for r in rows[i + 1:]:
+    debits = credits = 0
+    for n, r in enumerate(rows[i + 1:], start=i + 2):
+        if _cell(r, dc) in (None, "") and _cell(r, cc) in (None, ""):
+            continue
         label = next((_text(v) for v in r[:min(dc, cc)] if _text(v)), None)
-        if label is None or (_cell(r, dc) in (None, "") and _cell(r, cc) in (None, "")):
+        debit, credit = _cents(_cell(r, dc)), _cents(_cell(r, cc))
+        if label is None:
+            if debit or credit:
+                problems.append(f"{path.name} row {n}: an amount has no account name.")
             continue
-        amount = _cents(_cell(r, dc)) - _cents(_cell(r, cc))
         if label.upper() == "TOTAL":
-            total = (_cents(_cell(r, dc)), _cents(_cell(r, cc)))
+            if total is not None:
+                problems.append(f"{path.name}: more than one TOTAL row. Export one trial balance per file.")
+            else:
+                total = debit, credit
             continue
+        # A single account can have rows on both sides. Count them before netting by name.
+        debits += debit
+        credits += credit
         name = split_number(label)[0]
-        bal[name] = bal.get(name, 0) + amount
+        bal[name] = bal.get(name, 0) + debit - credit
     if total is None:
         problems.append(f"{path.name}: no TOTAL row; export the whole report.")
-    elif total[0] != total[1]:
-        problems.append(f"{path.name}: the TOTAL row's debits and credits differ.")
+    else:
+        if total[0] != total[1]:
+            problems.append(f"{path.name}: the TOTAL row's debits and credits differ.")
+        for side, detail, printed in (("Debit", debits, total[0]), ("Credit", credits, total[1])):
+            if detail != printed:
+                problems.append(f"{path.name}: {side} rows add up to {money(detail)}, "
+                                f"but TOTAL shows {money(printed)}, off by {money(abs(detail - printed))}.")
     if sum(bal.values()) != 0:
         problems.append(f"{path.name}: the rows do not add up to zero.")
     return when, {k: v for k, v in bal.items() if v}, problems

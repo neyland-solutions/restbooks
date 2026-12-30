@@ -195,6 +195,9 @@ python -m ledger import-qbd <folder> --firm "<firm>" --book "<client>" --write  
 
 - A Journal from the first transaction builds the book from zero. A Journal that starts later takes the latest
   trial balance before its first nonzero transaction as opening balances. Every trial balance is compared.
+- Each Trial Balance needs one TOTAL row. The Debit and Credit columns must each add up to their
+  printed total. If either differs, export the whole report again. The command stops before writing
+  a bundle or loading the book, even with `--allow-differences`.
 - A verified Journal needs all balances to match and a comparison on or after the last nonzero transaction.
   The command prints each comparison date and the number of transactions covered through the latest date.
   This checks account balances. Offsetting errors can still cancel out.

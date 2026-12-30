@@ -245,6 +245,11 @@ def _import_qbd(a) -> int:
         print(f"{c['short_name_lines']} line(s) matched by a sub-account's own name.")
     for n in rep["notes"]:
         print(f"Note: {n}")
+    if rep["problems"]:
+        print(f"{len(rep['problems'])} problem(s); nothing was loaded:")
+        for p in rep["problems"][:30]:
+            print(f"  - {p}")
+        return 2
     if a.bundle_out:
         path = pathlib.Path(a.bundle_out).resolve()
         if db.ROOT in path.parents:
@@ -252,11 +257,6 @@ def _import_qbd(a) -> int:
             return 1
         path.write_text(json.dumps(bundle, indent=1), encoding="utf-8")
         print(f"Bundle written to {path}.")
-    if rep["problems"]:
-        print(f"{len(rep['problems'])} problem(s); nothing was loaded:")
-        for p in rep["problems"][:30]:
-            print(f"  - {p}")
-        return 2
     conn = db.connect()
     print("Database: " + ("hosted (LEDGER_DATABASE_URL)." if db.hosted() else f"local, {db.dev_home()}."))
     try:

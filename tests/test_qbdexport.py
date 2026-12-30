@@ -356,3 +356,64 @@ def test_unchecked_tail_and_differences_need_separate_consent(conn, firm, tmp_pa
     assert "Unverified" in out and "1 of 2" in out
     assert "Saved: book" in out and "does NOT tie out" in out
     assert _book_count(conn, firm[0]) == 1
+
+
+@pytest.mark.parametrize("ext, save", [("csv", _csv), ("xlsx", _xlsx)])
+def test_trial_balance_checks_both_columns_before_netting(tmp_path, ext, save):
+    _csv(tmp_path / "accounts.csv", accounts_rows())
+    path = tmp_path / f"closing.{ext}"
+    # Two lines on opposite sides for one account. The net balance is only 500.
+    rows = tb_rows("Jan 31, 26", [(CHECKING, 925, None), (CHECKING, None, 425), (EQUITY, None, 500)])
+    save(path, rows)
+    bundle, report = qbdexport.read(tmp_path, "Sample")
+    assert not report["problems"]
+    assert bundle["expected"]["2026-01-31"] == {"Operating Checking": 50000, "Owner Equity": -50000}
+
+    # The same net balance with 425 missing from each column must not pass.
+    rows[2][2] = 500
+    del rows[3]
+    save(path, rows)
+    _, report = qbdexport.read(tmp_path, "Sample")
+    for side in ("Debit", "Credit"):
+        assert any(path.name in msg and side in msg and "$500.00" in msg and "$925.00" in msg
+                   and "$425.00" in msg for msg in report["problems"])
+
+
+@pytest.mark.parametrize("side, column, amount", [("Debit", 2, "499.99"), ("Credit", 4, "500.01")])
+def test_trial_balance_identifies_the_incorrect_column(tmp_path, side, column, amount):
+    path = tmp_path / "opening.csv"
+    rows = tb_rows("Jan 1, 26", [(CHECKING, 500, None), (EQUITY, None, 500)])
+    rows[-1][column] = amount
+    _, _, problems = qbdexport.read_trial_balance(rows, path)
+    assert any("TOTAL row's debits and credits differ" in msg for msg in problems)
+    differences = [msg for msg in problems if "$0.01" in msg]
+    assert len(differences) == 1 and side in differences[0] and path.name in differences[0]
+
+
+def test_trial_balance_rejects_amounts_without_an_account(tmp_path):
+    rows = tb_rows("Jan 1, 26", [(CHECKING, 500, None), (EQUITY, None, 500)])
+    rows.insert(-1, [None, None, 2, None, 2])
+    _, _, problems = qbdexport.read_trial_balance(rows, tmp_path / "missing.csv")
+    assert any("missing.csv row 5" in msg and "account" in msg for msg in problems)
+
+
+def test_second_total_cannot_hide_an_inconsistent_trial_balance(tmp_path):
+    rows = tb_rows("Jan 1, 26", [(CHECKING, 500, None), (EQUITY, None, 500)])
+    rows.insert(-1, ["TOTAL", None, 925, None, 925])
+    _, _, problems = qbdexport.read_trial_balance(rows, tmp_path / "duplicate.csv")
+    assert any("duplicate.csv" in msg and "more than one TOTAL" in msg for msg in problems)
+
+
+def test_invalid_trial_balance_cannot_be_exported_or_overridden(tmp_path, monkeypatch, capsys):
+    _csv(tmp_path / "accounts.csv", accounts_rows())
+    rows = tb_rows("Jan 1, 26", [(CHECKING, 500, None), (EQUITY, None, 500)])
+    rows[-1][2] = rows[-1][4] = 925
+    _csv(tmp_path / "opening.csv", rows)
+    out = tmp_path / "bundle.json"
+    out.write_text("previous export", encoding="utf-8")
+    monkeypatch.setattr(cli.db, "connect", lambda: pytest.fail("invalid report reached the database"))
+    args = ["import-qbd", str(tmp_path), "--firm", "Test", "--book", "Sample", "--bundle-out", str(out)]
+    for flags in ([], ["--write", "--opening-only", "--allow-differences"]):
+        assert cli.main(args + flags) == 2
+        assert "opening.csv" in capsys.readouterr().out
+        assert out.read_text(encoding="utf-8") == "previous export"
