@@ -17,6 +17,9 @@ Suggestions, first that applies wins:
   3. history: how lines with the same payee were coded before, or how entries for a contact named in the
      description were coded on this account.
 A suggestion set by an agent or a person is never overwritten by these.
+
+A transfer or card payment between two accounts with bank lines shows up twice, once on each. The first side decided
+posts the entry; the other side is matched to it, never posted again (_transfer_in_books).
 """
 import csv
 import hashlib
@@ -545,12 +548,49 @@ def _entry_for(conn, b, ln, it, s) -> dict:
             "doc_number": ln["check_number"], "contact": contact, "source": f"bank:{ln['id']}", "memo": memo}
 
 
+def _one_at_a_time(conn, book_id) -> None:
+    """Hold off other bank postings in this book until this one commits, so the two sides of a transfer posted at
+    the same moment cannot each miss the other."""
+    conn.execute("select pg_advisory_xact_lock(hashtextextended('bank-post:' || %s::text, 0))", (str(book_id),))
+
+
+def _transfer_in_books(conn, book_id, ln, other_id) -> dict | None:
+    """The ledger line this bank line already is, when it would post as a transfer or card payment with the account
+    other_id and an entry between the same two accounts, for the same amount within MATCH_DAYS, has nothing matched to
+    it on this side. Nearest in date first. None when other_id is not a bank or card account."""
+    return audit.one(conn,
+        "select l.id, e.number, e.id as entry_id from line l join entry e on e.id = l.entry_id "
+        "where e.book_id = %(book)s and e.voided_at is null and l.account_id = %(own)s and l.amount_cents = %(cents)s "
+        "and e.txn_date between %(day)s::date - %(days)s and %(day)s::date + %(days)s "
+        "and exists (select 1 from account a where a.id = %(other)s and a.type = any(%(money)s)) "
+        "and exists (select 1 from line o where o.entry_id = e.id and o.account_id = %(other)s and o.amount_cents = -l.amount_cents) "
+        "and not exists (select 1 from bank_line x where x.book_id = %(book)s and (x.line_id = l.id or l.id = any(x.also_line_ids))) "
+        "order by abs(e.txn_date - %(day)s::date), e.number, l.line_no limit 1",
+        {"book": book_id, "own": ln["account_id"], "cents": ln["amount_cents"], "day": ln["txn_date"], "days": MATCH_DAYS,
+         "other": other_id, "money": list(MONEY_TYPES)})
+
+
+def _suggest_other_sides(conn, firm_id, book_id, line_ids) -> None:
+    """Work out again the suggestions of the open lines that may be the other side of these posted ones."""
+    if not line_ids:
+        return
+    ids = [r[0] for r in conn.execute(
+        "select distinct o.id from bank_line p join line x on x.entry_id = p.entry_id and x.account_id <> p.account_id "
+        "join bank_line o on o.book_id = p.book_id and o.account_id = x.account_id and o.amount_cents = x.amount_cents "
+        "where p.book_id = %s and p.id = any(%s) and p.status = 'posted' and o.status = 'new' "
+        "and abs(o.txn_date - p.txn_date) <= %s", (book_id, list(line_ids), MATCH_DAYS))]
+    if ids:
+        suggest(conn, firm_id, book_id, ids)
+
+
 @_tx
 def post_lines(conn, firm_id, book_id, actor_id, items, *, via=None) -> list[dict]:
     """Post bank lines into the ledger, all or none. Each item: {line_id, account?, contact?, class?, memo?,
     splits?: [{account, amount (dollars, positive), class?, memo?}]}. With no account and no splits the line's
-    suggestion is used: a match suggestion matches, a post suggestion posts."""
+    suggestion is used: a match suggestion matches, a post suggestion posts. A line that would post a transfer or card
+    payment already in the books (its other side was posted first) is matched to that entry instead."""
     b = _book(conn, firm_id, book_id)
+    _one_at_a_time(conn, b["id"])
     out, done = [], set()
     for it in items or []:
         if _uuid(it.get("line_id")) in done:
@@ -567,13 +607,21 @@ def post_lines(conn, firm_id, book_id, actor_id, items, *, via=None) -> list[dic
                 continue
             if s.get("kind") != "post":
                 raise CommandError(f"The line of {ln['txn_date']} \"{ln['description']}\" has no suggestion: say which account.")
-        r = cmd.post_entry(conn, firm_id, b["id"], actor_id, ln["txn_date"], via=via, **_entry_for(conn, b, ln, it, s))
+        entry = _entry_for(conn, b, ln, it, s)
+        if len(entry["lines"]) == 2:
+            t = _transfer_in_books(conn, b["id"], ln, resolve_account(conn, b["id"], entry["lines"][1]["account"])["id"])
+            if t:
+                r = match_line(conn, firm_id, b["id"], actor_id, ln["id"], t["id"], with_lines=[], via=via)
+                out.append({**r, "transfer_in_books": True})
+                continue
+        r = cmd.post_entry(conn, firm_id, b["id"], actor_id, ln["txn_date"], via=via, **entry)
         line_id = conn.execute("select id from line where entry_id = %s and line_no = 1", (r["entry_id"],)).fetchone()[0]
         conn.execute("update bank_line set status = 'posted', entry_id = %s, line_id = %s, decided_by = %s, decided_at = now() where id = %s",
                      (r["entry_id"], line_id, actor_id, ln["id"]))
         audit.record(conn, firm_id, b["id"], actor_id, "post", "bank_line", ln["id"],
                      after={"entry_id": r["entry_id"], "number": r["number"], "used_suggestion": not it.get("account") and not it.get("splits")}, via=via)
         out.append({"line_id": ln["id"], "posted": True, "entry_number": r["number"], "entry_id": r["entry_id"]})
+    _suggest_other_sides(conn, firm_id, b["id"], [r["line_id"] for r in out if r.get("posted")])
     return out
 
 
@@ -835,8 +883,10 @@ def recategorize_line(conn, firm_id, book_id, actor_id, line_id, *, account=None
     replaces the other; with neither, the category or splits stay as they are. contact, class_ and memo: None keeps
     what the entry has now (line_coding shows it), an empty string clears it. class_ goes with one category; a split
     carries its classes on its lines. Refused in a closed period, when the entry is cleared in a reconciliation, when
-    another bank line is matched to the entry, and for a matched line (undo the match instead)."""
+    another bank line is matched to the entry, for a matched line (undo the match instead), and when the change would
+    book a transfer that is in the books already from its other side."""
     b = _book(conn, firm_id, book_id)
+    _one_at_a_time(conn, b["id"])
     ln = _line(conn, b["id"], line_id)
     refusal = _recategorize_refusal(conn, b, ln)
     if refusal:
@@ -861,8 +911,14 @@ def recategorize_line(conn, firm_id, book_id, actor_id, line_id, *, account=None
     it["class"] = None if it["splits"] else keep(class_, now["class_id"])
     it["memo"] = keep(memo, now["memo"])
     old = now["entry"]
+    entry = _entry_for(conn, b, ln, it, {})
+    if len(entry["lines"]) == 2:
+        t = _transfer_in_books(conn, b["id"], ln, resolve_account(conn, b["id"], entry["lines"][1]["account"])["id"])
+        if t:
+            raise CommandError(f"Entry {t['number']} already books this transfer from its other side. Undo this line, then match it "
+                               "to that entry.")
     r = cmd.replace_entry(conn, firm_id, b["id"], actor_id, old["id"], ln["txn_date"], reason=f"Bank line recategorized: {reason.strip()}",
-                          via=via, **_entry_for(conn, b, ln, it, {}))
+                          via=via, **entry)
     shape = ("select (select jsonb_build_array(kind, memo, contact_id) from entry where id = %(e)s), "
              "(select jsonb_agg(jsonb_build_array(account_id, amount_cents, description, contact_id, class_id) order by line_no) "
              "from line where entry_id = %(e)s)")
@@ -874,6 +930,7 @@ def recategorize_line(conn, firm_id, book_id, actor_id, line_id, *, account=None
     audit.record(conn, firm_id, b["id"], actor_id, "recategorize", "bank_line", ln["id"],
                  before={"entry_id": old["id"], "number": old["number"]},
                  after={"entry_id": r["entry_id"], "number": r["number"], "reason": reason.strip()}, via=via)
+    _suggest_other_sides(conn, firm_id, b["id"], [ln["id"]])
     return {"line_id": ln["id"], "recategorized": True, "entry_number": r["number"], "entry_id": r["entry_id"],
             "replaced_entry_number": old["number"], "replaced_entry_id": old["id"], "kind": r["kind"], "lines": r["lines"]}
 

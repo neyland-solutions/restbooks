@@ -888,8 +888,10 @@ export async function render(el, ctx) {
         saveLabel: 'Confirm post',
         collect: () => form.collect(),
         submit: (item, dryRun) => api.bpost('/bank/post', { items: [item], dry_run: dryRun }),
-        preview: (out, item) => `Entry #${out[0].entry_number} will be posted on ${fmtDate(row.txn_date)}: ${money(Math.abs(row.amount_cents))} ${row.amount_cents < 0 ? 'out of' : 'into'} ${leaf(row.account)}, under ${form.describe(item)}.`,
-        onSaved: (out) => done(`Posted as entry #${out[0].entry_number}.`, row),
+        preview: (out, item) => out[0].matched
+          ? `This is the other side of entry #${out[0].entry_number}, already in the books. The line is matched to it and nothing new is posted.`
+          : `Entry #${out[0].entry_number} will be posted on ${fmtDate(row.txn_date)}: ${money(Math.abs(row.amount_cents))} ${row.amount_cents < 0 ? 'out of' : 'into'} ${leaf(row.account)}, under ${form.describe(item)}.`,
+        onSaved: (out) => done(`${out[0].matched ? 'Matched to' : 'Posted as'} entry #${out[0].entry_number}.`, row),
       });
       const post = s && s.kind === 'post' ? s : null;
       form.meta.append(h('a', { class: 'strong', href: ruleHref(row) }, 'Create a rule'));
