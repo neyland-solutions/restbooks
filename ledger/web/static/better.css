@@ -1,0 +1,153 @@
+/* The Better view (static/better/). Everything here is under .shell.better or starts with b-, so Familiar does not
+   change; the one exception is the Switch view button, which both show in the same spot. Colors of the menu, the bar at
+   the top and the buttons are the app's own (app.css). */
+
+/* ---- the Switch view button: the same place in both views */
+.view-switch { position: fixed; left: 4px; bottom: 14px; z-index: 30; width: 68px; height: 40px; padding: 0; border: 0; border-radius: 8px; background: none;
+  color: var(--rail-fg); display: grid; justify-items: center; align-content: center; gap: 2px; font-size: 10px; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.view-switch:hover { background: var(--rail-2); color: #fff; }
+.view-switch:focus-visible { outline-color: #fff; }
+.shell.can-switch .rail { padding-bottom: 62px; }
+.shell.full-screen .view-switch { display: none; }
+.shell.better .view-switch { color: var(--muted); }
+.shell.better .view-switch:hover { background: #e4e8ec; color: var(--text); }
+.shell.better .view-switch:focus-visible { outline-color: var(--link); }
+
+/* ---- the frame */
+.shell.better { background: var(--bg); }
+.shell.better .rail { width: 236px; background: none; color: var(--text); align-items: stretch; padding: 16px 12px 62px; gap: 0; overflow: hidden; }
+.shell.better .main { background: var(--card); margin: 10px 10px 10px 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.shell.better .page { background: var(--card); }
+.shell.better .page.gray { background: var(--bg); }
+.b-brand { display: flex; align-items: center; gap: 8px; padding: 0 4px 12px; flex: none; }
+.b-brand .mark { background: var(--rail); color: #fff; margin: 0; width: 34px; height: 34px; border-radius: 9px; font-size: 17px; }
+.b-brand .mark-logo { background: #fff; }
+.b-brand .mark:focus-visible { outline-color: var(--link); }
+.b-client { min-width: 0; flex: 1; }
+.b-client .switch { height: 24px; padding: 0 4px; font-size: 14px; }
+.b-client small { display: block; padding-left: 4px; color: var(--muted); font-size: 12px; }
+.b-create { margin: 0 4px 10px; flex: none; }
+.b-menu { flex: 1; min-height: 0; overflow-y: auto; }
+.b-menu h3 { padding: 14px 10px 4px; font-size: 12px; color: var(--muted); }
+.b-nav { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; color: var(--text); }
+.b-nav:hover { background: #e4e8ec; text-decoration: none; }
+.b-nav:focus-visible { outline-offset: -2px; }
+.b-nav.on { background: var(--rail); color: #fff; }
+.shell.better .topbar { background: var(--rail); color: #fff; border: 0; padding: 0 18px 0 24px; }
+.shell.better .topbar .icon-btn { color: var(--rail-fg); }
+.shell.better .topbar .icon-btn:hover { background: var(--rail-2); color: #fff; }
+.shell.better .topbar :focus-visible { outline-color: #fff; }
+.shell.better .gsearch { max-width: 460px; color: var(--text); }
+.shell.better .top-right { flex: 0 1 auto; }
+.shell.better .top-right .chip { max-width: 170px; }
+.b-head { display: flex; align-items: center; gap: 14px; flex: none; }
+.b-head h1 { font-size: 20px; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
+.b-months { display: flex; align-items: center; background: var(--rail-2); border-radius: 9px; padding: 2px; }
+.b-month { border: 0; background: var(--rail-2); color: #fff; padding: 5px 2px; border-radius: 6px; cursor: pointer; }
+.b-step { border: 0; background: none; color: inherit; padding: 6px; border-radius: 7px; display: grid; place-items: center; cursor: pointer; }
+.b-step:hover:not(:disabled) { background: var(--rail); }
+.b-step:disabled { opacity: .4; cursor: default; }
+
+/* ---- cards */
+.b-part { padding: 8px 14px; margin-bottom: 16px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); }
+.b-cards { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+.b-w5 { grid-column: span 5; } .b-w7 { grid-column: span 7; } .b-w12 { grid-column: span 12; }
+.b-card { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 16px 18px; min-width: 0; }
+.b-card-h { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.b-hero { font-size: 46px; font-weight: 600; line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.b-big { font-size: 28px; font-weight: 600; }
+.b-sub { color: var(--muted); margin: 3px 0 12px; }
+.b-delta { white-space: nowrap; }
+.b-delta.good { color: #0a7d6c; }
+.b-delta.bad { color: #b4540a; }
+.b-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.b-num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.b-ell { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-none { color: var(--muted); padding: 14px 0; }
+.b-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 16px; }
+.b-pair b { display: block; font-size: 19px; }
+.b-pair .b-delta { white-space: normal; }
+.b-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0 18px; }
+.b-st { border-radius: 8px; padding: 10px 4px; text-align: center; color: var(--text); }
+.b-st:hover { background: var(--hover); text-decoration: none; }
+.b-st b { display: block; margin-top: 6px; }
+.b-st small, .b-line small { display: block; color: var(--muted); font-size: 12px; }
+.b-dot { vertical-align: top; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line-strong); display: inline-grid; place-items: center; }
+.b-st.done .b-dot { background: var(--green); border-color: var(--green); color: #fff; }
+.b-line { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 4px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--text); text-align: left; }
+h3 + .b-line, .b-sub + .b-line { border-top: 0; }
+a.b-line:hover, button.b-line:hover { background: var(--hover); text-decoration: none; }
+button.b-line { cursor: pointer; }
+
+/* ---- charts: this month bright, the months before it faded */
+.b-plot { overflow: hidden; }
+.b-plot svg { display: block; }
+.b-grid-line { stroke: var(--line); } .b-zero { stroke: var(--line-strong); }
+.b-axis { font-size: 11px; fill: var(--muted); }
+.b-hit { fill: transparent; }
+.b-slot { outline-offset: -2px; }
+.b-slot:hover .b-hit, .b-slot:focus-visible .b-hit { fill: var(--hover); }
+.b-s0 { fill: #bef1e3; } .b-s1 { fill: #b3e0fa; } .b-one { fill: #d4d9e4; }
+.b-s0.now, .b-slot:hover .b-s0, .b-slot:focus-visible .b-s0 { fill: #5de3be; }
+.b-s1.now, .b-slot:hover .b-s1, .b-slot:focus-visible .b-s1 { fill: #3eb7f9; }
+.b-one.now, .b-slot:hover .b-one, .b-slot:focus-visible .b-one { fill: url(#b-fresh); }
+.b-legend { display: flex; gap: 16px; margin-bottom: 6px; color: var(--text-2); }
+.b-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.b-legend .k0 { background: #5de3be; } .b-legend .k1 { background: #3eb7f9; }
+.b-bar { display: grid; grid-template-columns: 150px 1fr 82px; gap: 12px; align-items: center; width: 100%; border: 0; background: none; padding: 8px 4px; text-align: left; border-radius: 6px; cursor: pointer; }
+.b-bar:hover { background: var(--hover); }
+.b-track { height: 12px; }
+.b-track i { display: block; height: 100%; min-width: 2px; background: linear-gradient(90deg, #8de3e9, #aaefd7); border-radius: 0 4px 4px 0; }
+.b-tip { position: fixed; z-index: 95; background: var(--text); color: #fff; padding: 6px 10px; border-radius: 7px; font-size: 12px; pointer-events: none; max-width: 320px; }
+
+/* ---- the statement */
+.b-say { font-size: 16px; margin-bottom: 16px; max-width: 80ch; }
+.b-say .btn-link { font-size: inherit; display: inline; }
+.b-scroll { overflow-x: auto; }
+.b-table { width: 100%; border-collapse: collapse; }
+.b-table thead th { font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px; white-space: nowrap; }
+.b-table tbody th { text-align: left; font-weight: 400; }
+.b-table tbody th, .b-table tbody td { border-top: 1px solid var(--line); padding: 8px; }
+.b-table .b-sec th { padding-top: 18px; font-weight: 600; }
+.b-table .b-parent th { color: var(--text-2); font-weight: 600; }
+.b-table .b-tot th, .b-table .b-tot td { font-weight: 600; }
+.b-table .b-net th, .b-table .b-net td { font-weight: 700; border-top: 2px solid var(--text); }
+.b-chg { font-size: 13px; }
+.b-fig { border: 0; background: none; color: var(--link); padding: 2px 6px; margin-right: -6px; border-radius: 5px; cursor: pointer; }
+.b-fig:hover { background: var(--sel); }
+
+/* ---- the card behind a figure: the shared drawer, shown in the middle */
+.b-center { justify-content: center; align-items: center; padding: 16px; }
+.b-center .drawer { height: auto; max-height: 92vh; border-radius: 14px; overflow: hidden; transform: translateY(12px); }
+.b-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; margin-top: 16px; }
+.b-two h3 { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.b-more { color: var(--muted); font-size: 12px; padding: 6px 4px; }
+
+@media (max-width: 1180px) {
+  .b-w5, .b-w7 { grid-column: span 12; }
+  .shell.better .rail { width: 212px; }
+  .shell.better .top-right .chip { display: none; }
+}
+@media (max-width: 760px) {
+  .shell.better { flex-direction: column; }
+  .shell.better .rail { width: auto; padding: 10px 12px 8px; }
+  .shell.better .main { margin: 0; border: 0; border-radius: 0; min-height: 0; }
+  .b-brand { padding-bottom: 8px; }
+  .b-create { position: absolute; right: 12px; top: 10px; margin: 0; }
+  .b-client { padding-right: 96px; }
+  .b-menu { flex: none; display: flex; gap: 4px; overflow-x: auto; }
+  .b-menu h3 { display: none; }
+  .b-nav { white-space: nowrap; flex: none; }
+  .shell.better .topbar { height: auto; min-height: 52px; flex-wrap: wrap; gap: 6px 12px; padding: 8px 14px; justify-content: space-between; }
+  .b-head { flex-wrap: wrap; gap: 6px 12px; }
+  .shell.better .page-pad { padding-bottom: 76px; }
+  .shell.better .view-switch { background: #fff; border: 1px solid var(--line-strong); }
+  .b-hero { font-size: 38px; }
+  .b-two { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .b-bar { grid-template-columns: 104px 1fr 76px; }
+}
+@media (prefers-reduced-motion: reduce) { .b-center .drawer { transition: none; } }
+@media print {
+  .view-switch, .b-tip { display: none !important; }
+  .shell.better .main { margin: 0; border: 0; }
+}

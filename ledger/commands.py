@@ -214,6 +214,38 @@ def set_staff_signin(conn, firm_id, actor_id, name: str, *, email=None, active=N
     return {**after, "sessions_ended": ended}
 
 
+VIEWS = ("familiar", "better")
+
+
+@_tx
+def set_staff_view(conn, firm_id, actor_id, name: str, *, view=None, offered=None, via=None) -> dict:
+    """The view a staff member's screens open in (view: familiar or better), and whether Better is offered to them at
+    all (offered). Only the screens differ: the books, the rules and what the person may do are the same in both.
+    Better needs to be offered first; taking the offer back puts them in Familiar. The caller has checked who asks:
+    a person sets their own view, an admin says who is offered Better.
+    Returns {"name", "view", "better_offered"}."""
+    name = (name or "").strip()
+    if view is None and offered is None:
+        raise CommandError("Say which view, or whether Better is offered.")
+    if view is not None:
+        view = str(view).strip().lower()
+        if view not in VIEWS:
+            raise CommandError("A view is familiar or better.")
+    before = audit.one(conn, "select id, screen_view as view, better_offered from actor "
+                             "where firm_id = %s and kind = 'staff' and name = %s for update", (firm_id, name))
+    if before is None:
+        raise CommandError(f"There is no staff member called {name!r}.")
+    row_id = before.pop("id")
+    can = before["better_offered"] if offered is None else bool(offered)
+    if view == "better" and not can:
+        raise CommandError(f"The Better view is not offered to {name}. An admin can offer it on Manage users.")
+    after = {"view": (view or before["view"]) if can else "familiar", "better_offered": can}
+    if after != before:
+        conn.execute("update actor set screen_view = %s, better_offered = %s where id = %s", (after["view"], can, row_id))
+        audit.record(conn, firm_id, None, actor_id, "staff.view_set", "actor", row_id, before=before, after=after, via=via)
+    return {"name": name, **after}
+
+
 # ---- the firm's logo (shown in the top left corner of every page)
 
 LOGO_MAX_BYTES = 2 * 1024 * 1024

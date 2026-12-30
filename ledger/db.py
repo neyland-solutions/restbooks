@@ -51,6 +51,7 @@ SCHEMA_REQUIRED = (
     "019_period_locks.sql",
     "020_mfa_optional.sql",
     "021_mfa_device.sql",
+    "022_better_view.sql",
 )
 SCHEMA_EXPECTED = SCHEMA_REQUIRED[-1]  # version label for the copy-book audit record
 POOL_TIMEOUT = 30        # seconds a request waits for a free connection before it fails

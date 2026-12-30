@@ -42,6 +42,17 @@ def set_staff(c):
     return c.firm_write(cmd.set_staff_signin, name, email=email, active=active, reset_link=reset_link, role=role)
 
 
+@post(routes, "/api/firm/staff/view")
+def offer_better(c):
+    """Offer someone the Better view, or take the offer back ({"name", "offered": true or false}); without it they work
+    in Familiar and see no Switch view button (the set_staff_view tool). Dry run unless dry_run is false."""
+    c.need_admin()
+    offered = c.body.get("offered")
+    if not isinstance(offered, bool):
+        raise CommandError("offered is true or false.")
+    return c.firm_write(cmd.set_staff_view, c.need("name"), offered=offered)
+
+
 @post(routes, "/api/firm/staff/reset-mfa")
 def reset_mfa(c):
     """Forget the authenticator of someone who lost their phone ({"name"}). Their sessions and connectors end,

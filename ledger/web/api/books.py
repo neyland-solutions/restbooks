@@ -17,11 +17,19 @@ def session(c):
     # Hosted: the signed-in person, their firm and their session's write token. Local: the site's.
     # logo: a version for /api/firm/logo (when it last changed), or None when the firm has none
     logo = queries.firm_logo(c.conn, c.firm_id)
-    return {"product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "role": c.role, "token": c.token, "today": date.today(),
+    # view: the one this person works in, familiar or better. better_offered: they may switch (the Switch view button).
+    return {**queries.staff_view(c.conn, c.firm_id, c.actor_id), "product": "RestBooks", "firm": c.firm_name, "staff": c.staff, "role": c.role, "token": c.token, "today": date.today(),
             "data_home": c.site.data_home, "hosted": c.site.hosted,
             # Two-step sign-in (hosted): can it be turned on here, did this session enter a code, and where the firm needs one.
             "two_step": {"offered": mfa.offered(), "on": c.mfa_on, "policy": c.mfa_policy} if c.site.hosted else None,
             "logo": int(logo["updated_at"].timestamp()) if logo else None}
+
+
+@post(routes, "/api/view")
+def set_view(c):
+    """The Switch view button: the view this person works in ({"view"}: familiar or better), their own only (the
+    set_staff_view tool). Dry run unless dry_run is false."""
+    return c.firm_write(cmd.set_staff_view, c.staff, view=c.need("view"))
 
 
 # ---- the firm's logo: shown in the top left corner of every page; set and removed on Firm settings
@@ -142,6 +150,13 @@ def home(c):
     """The client's home page in one call: bank and card accounts (bank balance, in books, to review), last month's
     profit and loss, and the last 30 days of spending by category (the client_home tool)."""
     return queries.client_home(c.conn, c.firm_id, c.book_id)
+
+
+@get(routes, "/api/books/{book}/month-close")
+def month_close(c):
+    """How far a month (month=YYYY-MM) is closed: lines to review, accounts reconciled, books locked (the month_close
+    tool)."""
+    return queries.month_close(c.conn, c.firm_id, c.book_id, c.need("month"))
 
 
 @get(routes, "/api/books/{book}/classes")

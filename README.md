@@ -436,6 +436,11 @@ on every request, so a change takes effect at once. The firm always keeps one ac
 demoting the last one is refused. `setup` makes its person an admin; someone added to a firm with no admin
 becomes one; the local web client and the stdio tool server run on the owner's machine and count as admin.
 
+Two views: the screens come in Familiar (everyone's) and Better (cards and charts, `ledger/web/static/better/`) over the
+same addresses, API and books. An admin offers Better to a person on Manage users (Action menu, or `set_staff_view`);
+only then do they see the Switch view button at the bottom left. The choice is kept per person (`actor.screen_view`).
+A page Better does not have yet opens unchanged inside its menu.
+
 `--reset-link` is for a person who is refused although their address is right: the account linked at their
 first sign-in is gone (it was deleted and made again at Neon Auth), or the app now points at another Neon
 Auth (a new branch or project, so a staging copy of the database needs it for everyone who signed in on

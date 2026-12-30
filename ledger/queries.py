@@ -270,6 +270,40 @@ def client_home(conn, firm_id, book_id, today=None) -> dict:
                          "other_cents": total - sum(x["amount_cents"] for x in top5)}}
 
 
+def staff_view(conn, firm_id, actor_id) -> dict:
+    """The view a person's screens open in, and whether Better is offered to them (commands.set_staff_view)."""
+    return audit.one(conn, "select screen_view as view, better_offered from actor where id = %s and firm_id = %s", (actor_id, firm_id)) \
+        or {"view": "familiar", "better_offered": False}
+
+
+@reports.consistent_read
+def month_close(conn, firm_id, book_id, month: str, today=None) -> dict:
+    """How far a month (YYYY-MM) is closed. to_review: bank and card lines dated through the month end still waiting in
+    the inbox. accounts: each active bank and card account with anything posted through the month end, the date it is
+    reconciled through (null: never) and whether that covers the month (reconciled). over: the month has ended. locked:
+    the books are closed through its end. The same tests as the statement package's readiness, by account id."""
+    b = _book(conn, firm_id, book_id)
+    try:
+        start = date.fromisoformat(f"{month}-01")
+    except ValueError:
+        raise CommandError(f"The month must be written YYYY-MM, not {month!r}.") from None
+    end = date(start.year + (start.month == 12), start.month % 12 + 1, 1) - timedelta(days=1)
+    today = _date(today, "today") if today else date.today()
+    names = account_names(conn, b["id"])
+    accounts = audit.rows(conn,
+        "select a.id, a.type, (select max(r.statement_date) from reconciliation r where r.account_id = a.id and r.status = 'finished') "
+        "as reconciled_through from account a where a.book_id = %s and a.type = any(%s) and a.active "
+        "and exists (select 1 from line l join entry e on e.id = l.entry_id where l.account_id = a.id and e.voided_at is null "
+        "and e.txn_date <= %s) order by a.number nulls last, a.name", (b["id"], list(MONEY_TYPES), end))
+    for a in accounts:
+        a["name"] = names[a["id"]]
+        a["reconciled"] = a["reconciled_through"] is not None and a["reconciled_through"] >= end
+    waiting = conn.execute("select count(*) from bank_line where book_id = %s and status = 'new' and txn_date <= %s",
+                           (b["id"], end)).fetchone()[0]
+    return {"month": f"{start:%Y-%m}", "end": end, "over": end < today, "to_review": waiting, "accounts": accounts,
+            "closed_through": b["closed_through"], "locked": b["closed_through"] is not None and b["closed_through"] >= end}
+
+
 def next_entry_number(conn, firm_id, book_id) -> int:
     """The number the next entry posted in the book will take (every kind shares one run of numbers). The journal
     entry screen shows it before the entry is saved; another entry posted first takes it instead."""

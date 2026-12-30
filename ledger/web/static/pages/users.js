@@ -6,11 +6,12 @@
 //   #/users?add=1    opens the Add user drawer (POST /api/firm/staff, the set_staff_signin tool)
 //
 // Each row's Action: Edit (the sign-in email), and in its menu Make admin / Make staff, Make inactive / Make active,
-// Reset sign-in and Reset authenticator. A changed email, a reset or making someone inactive ends their open sessions. Admins see and change
+// Offer the Better view (POST /api/firm/staff/view, the set_staff_view tool), Reset sign-in and Reset authenticator. A changed email, a reset or making someone inactive ends their open sessions. Admins see and change
 // users; staff work on every client but cannot. The firm always keeps one active admin (the server refuses otherwise).
 
 import { api } from '/static/api.js';
 import { h, add, table, button, icon, input, select, field, formDrawer, menu, load, plural, setQuery, toast, confirmDialog } from '/static/ui.js';
+import { setBetterOffered } from '/static/app.js';
 
 export const title = 'Manage users';
 
@@ -100,6 +101,15 @@ async function setRole(s, role, onSaved) {
   } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
+async function offerBetter(s, on, onSaved) {
+  try {
+    await api.post('/api/firm/staff/view', { name: s.name, offered: on, dry_run: false });
+    toast(on ? `${s.name} can now switch to the Better view, with the button at the bottom left${s.me ? '' : ' (after they reload)'}.` : `${s.name} works in the Familiar view.`);
+    if (s.me) setBetterOffered(on);
+    onSaved();
+  } catch (e) { toast(e.message, { kind: 'error' }); }
+}
+
 async function resetLink(s, onSaved) {
   const yes = await confirmDialog({ title: `Reset ${s.name}'s sign-in?`,
     message: `Forgets the account linked at ${s.name}'s first sign-in and ends their open sessions. Their email stays ${s.email}. Use it when their Google account or sign-in account was made again.`,
@@ -141,6 +151,8 @@ export async function render(el, ctx) {
       : { label: 'Make admin', disabled: !s.active, hint: !s.active ? 'Inactive' : '', onClick: () => setRole(s, 'admin', draw) },
     s.active ? { label: 'Make inactive', disabled: self(s), hint: self(s) ? 'This is you' : '', onClick: () => setActive(s, false, draw) }
       : { label: 'Make active', onClick: () => setActive(s, true, draw) },
+    s.better_offered ? { label: 'Stop offering the Better view', onClick: () => offerBetter(s, false, draw) }
+      : { label: 'Offer the Better view', onClick: () => offerBetter(s, true, draw) },
     { label: 'Reset sign-in', disabled: !s.linked || self(s), hint: !s.linked ? 'Not signed in yet' : self(s) ? 'This is you' : '',
       onClick: () => resetLink(s, draw) },
     { label: 'Reset authenticator', disabled: !s.mfa || self(s), hint: !s.mfa ? 'Not set up yet' : self(s) ? 'This is you' : '',
